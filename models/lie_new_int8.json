@@ -1,0 +1,15 @@
+{
+  "names": [
+    "polygon",
+    "violetta"
+  ],
+  "trained": "2026-11-23",
+  "epochs": 50,
+  "imgsz": 640,
+  "val": {
+    "precision(B)": 0.997,
+    "recall(B)": 1.0,
+    "mAP50(B)": 0.995,
+    "mAP50-95(B)": 0.995
+  }
+}

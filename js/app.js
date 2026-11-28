@@ -1,0 +1,2718 @@
+// 메이플 사냥 알리미 — 메인 스크립트
+// 화면 공유로 받은 픽셀을 이 브라우저 안에서만 분석해요. 게임에 입력·클릭은 하지 않아요.
+'use strict';
+(() => {
+  // ───────────────────────── 기본 도구 ─────────────────────────
+  const $ = (id) => document.getElementById(id);
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const hms = (d = new Date()) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
+  const isPlainObj = (o) => o && typeof o === 'object' && !Array.isArray(o);
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const fmtNum = (v) => (typeof v === 'number' ? String(Math.round(v * 100) / 100) : String(v ?? ''));
+
+  function log(msg, cls) {
+    const box = $('log');
+    if (!box) return;
+    const d = document.createElement('div');
+    if (cls) d.className = cls;
+    d.textContent = `${hms()}  ${msg}`;
+    box.prepend(d);
+    while (box.children.length > 80) box.lastChild.remove();
+  }
+
+  const store = {
+    get(k, d) {
+      try { const s = localStorage.getItem(k); return s == null ? d : JSON.parse(s); } catch (e) { return d; }
+    },
+    set(k, v) {
+      try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { log('설정을 저장하지 못했어요 (브라우저 저장 공간 문제)', 'warn'); return false; }
+    },
+    del(k) { try { localStorage.removeItem(k); } catch (e) { /* 무시 */ } },
+  };
+
+  function deepMerge(base, over) {
+    if (!isPlainObj(over)) return base;
+    for (const k of Object.keys(over)) {
+      if (over[k] === undefined) continue;
+      if (isPlainObj(base[k]) && isPlainObj(over[k])) deepMerge(base[k], over[k]);
+      else base[k] = over[k];
+    }
+    return base;
+  }
+  const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
+  function setPath(o, p, v) {
+    const ks = p.split('.');
+    let a = o;
+    for (let i = 0; i < ks.length - 1; i++) { if (!isPlainObj(a[ks[i]])) a[ks[i]] = {}; a = a[ks[i]]; }
+    a[ks[ks.length - 1]] = v;
+  }
+
+  // ───────────────────────── 설정 ─────────────────────────
+  const DEFAULTS = {
+    scanMs: 250,
+    minimap: { roi: null, ref: null },
+    rules: {
+      // repeatSec: 알림이 울린 룬을 안 먹으면 다시 알림(0=끔), arriveSec: 맵 이동 직후 이 시간 안에 보이는 룬(이미 있던 룬)은 안 울림(0=끔)
+      rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20 },
+      user: { enabled: false, color: [255, 0, 0], tol: 40, minArea: 2, maxArea: 60, confirm: 2, clear: 12 },
+    },
+    lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true },
+    janus: { enabled: false, roi: null, ref: null, lead: 10 },
+    exp: { enabled: false, mode: 'bar', roi: null, ref: null, everySec: 5 },
+    alerts: {
+      volume: 0.7, tts: false, notify: true, loopSec: 3, repeat: 3, cooldownSec: 30, discord: '', tgToken: '', tgChat: '', shot: true,
+      soundSet: 'mine', flash: true, flashSec: 3, saveShot: true,
+      phone: { lie: true, rune: true, user: true, tpl: true, janus: true, timer: false, system: true },
+    },
+    collect: { auto: false, everySec: 30 },
+    timers: [
+      { id: 't1', name: '재획비', minutes: 30, repeat: false, warn: true },
+      { id: 't2', name: '경험치 쿠폰', minutes: 30, repeat: false, warn: true },
+    ],
+  };
+
+  let S = deepMerge(clone(DEFAULTS), store.get('ma.settings', {}));
+  let templates = store.get('ma.templates', []);
+  if (!Array.isArray(templates)) templates = [];
+  let runeIcon = store.get('ma.runeIcon', null);
+  let ignoreList = store.get('ma.ignore', []);
+  if (!Array.isArray(ignoreList)) ignoreList = [];
+  let timerRun = store.get('ma.timerRun', {});
+  if (!isPlainObj(timerRun)) timerRun = {};
+  let glyphs = store.get('ma.glyphs', {});
+  if (!isPlainObj(glyphs)) glyphs = {};
+  for (const k of ['janus', 'exp']) if (!isPlainObj(glyphs[k])) glyphs[k] = { glyphs: {} };
+  const saveGlyphs = () => store.set('ma.glyphs', glyphs);
+
+  const saveSettings = () => store.set('ma.settings', S);
+  const saveTemplates = () => store.set('ma.templates', templates);
+  const saveIgnore = () => store.set('ma.ignore', ignoreList);
+  // 거탐 오알림 자리: [{x,y,w,h}] 화면 크기 대비 0~1 비율 (오알림 버튼을 누를 때 그 박스를 기억해요)
+  let lieIgnore = store.get('ma.lieIgnore', []);
+  if (!Array.isArray(lieIgnore)) lieIgnore = [];
+  const saveLieIgnore = () => store.set('ma.lieIgnore', lieIgnore);
+  const saveTimerRun = () => store.set('ma.timerRun', timerRun);
+
+  // ───────────────────────── 화면 소스 ─────────────────────────
+  const src = {
+    mode: 'none', // none | share | image
+    stream: null, track: null, reader: null, frame: null, video: null,
+    seq: 0, drawnSeq: -1, lastFrameAt: 0, w: 0, h: 0, label: '',
+  };
+  const fc = document.createElement('canvas'); // 원본 크기 프레임
+  const fctx = fc.getContext('2d', { willReadFrequently: true });
+
+  // 최신 프레임을 fc에 동기로 그려요. 새 프레임이 없으면 아무것도 안 해요.
+  function grabFrame() {
+    if (src.mode === 'share') {
+      if (src.frame) {
+        if (src.seq === src.drawnSeq) return;
+        const f = src.frame;
+        let w, h;
+        try { w = f.displayWidth; h = f.displayHeight; } catch (e) { return; }
+        if (!w || !h) return;
+        if (fc.width !== w || fc.height !== h) { fc.width = w; fc.height = h; }
+        try { fctx.drawImage(f, 0, 0, w, h); } catch (e) { return; }
+        src.w = w; src.h = h; src.drawnSeq = src.seq;
+      } else if (src.video && src.video.readyState >= 2) {
+        const v = src.video;
+        const w = v.videoWidth, h = v.videoHeight;
+        if (!w || !h) return;
+        if (fc.width !== w || fc.height !== h) { fc.width = w; fc.height = h; }
+        fctx.drawImage(v, 0, 0, w, h);
+        src.w = w; src.h = h;
+        if (v.currentTime !== src._vt) { src._vt = v.currentTime; src.lastFrameAt = Date.now(); src.seq++; }
+        src.drawnSeq = src.seq;
+      }
+    }
+  }
+
+  async function readLoop(reader) {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (src.reader !== reader) { value.close(); break; }
+        if (src.frame) { try { src.frame.close(); } catch (e) { /* 무시 */ } }
+        src.frame = value;
+        src.seq++;
+        src.lastFrameAt = Date.now();
+      }
+    } catch (e) { /* 공유가 끝나면 여기로 와요 */ }
+  }
+
+  function clearSource() {
+    if (src.reader) { try { src.reader.cancel(); } catch (e) { /* 무시 */ } }
+    src.reader = null;
+    if (src.frame) { try { src.frame.close(); } catch (e) { /* 무시 */ } }
+    src.frame = null;
+    if (src.video) { try { src.video.pause(); src.video.srcObject = null; src.video.remove(); } catch (e) { /* 무시 */ } }
+    src.video = null;
+    if (src.stream) src.stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) { /* 무시 */ } });
+    src.stream = null; src.track = null;
+    src.mode = 'none'; src.w = 0; src.h = 0; src.seq = 0; src.drawnSeq = -1; src.label = '';
+    resetDetectors();
+  }
+
+  async function startShare() {
+    ensureAudio();
+    let stream;
+    try {
+      // 기본은 '전체 화면'(모니터) — 메이플 창을 콕 집어 보지 않게 (사용자 요청 11-28). 고르는 창에서 바꿀 수는 있어요
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 10, max: 15 }, displaySurface: 'monitor' },
+        audio: false,
+        selfBrowserSurface: 'exclude',
+      });
+    } catch (e) {
+      log(e && e.name === 'NotAllowedError' ? '화면 공유를 취소했어요' : `화면 공유를 시작하지 못했어요: ${e && e.message}`, 'warn');
+      return;
+    }
+    attachStream(stream, 'screen');
+  }
+
+  // OBS 가상 카메라 (사용자 요청 11-28): 알리미는 메이플이 아니라 OBS 가 내보내는 화면만 봐요.
+  // OBS 에서 '디스플레이 캡처'로 화면을 잡고 [가상 카메라 시작]을 누른 뒤 이 버튼을 눌러요.
+  async function startCamera() {
+    ensureAudio();
+    let stream;
+    try {
+      const md = navigator.mediaDevices;
+      const listCams = async () => (await md.enumerateDevices()).filter((d) => d.kind === 'videoinput');
+      let cams = await listCams();
+      let pick = cams.find((d) => /obs/i.test(d.label));
+      if (!pick && !cams.some((d) => d.label)) {
+        // 카메라 권한을 처음 받을 때는 장치 이름이 안 보여요: 한 번 열었다 닫고 다시 봐요
+        const tmp = await md.getUserMedia({ video: true, audio: false });
+        tmp.getTracks().forEach((t) => t.stop());
+        cams = await listCams();
+        pick = cams.find((d) => /obs/i.test(d.label));
+      }
+      if (!pick) {
+        log(`OBS 가상 카메라를 못 찾았어요. OBS 에서 [가상 카메라 시작]을 눌렀는지 봐 주세요 (보이는 카메라: ${cams.map((d) => d.label || '이름 없음').join(', ') || '없음'})`, 'warn');
+        return;
+      }
+      stream = await md.getUserMedia({
+        video: { deviceId: { exact: pick.deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 10, max: 30 } },
+        audio: false,
+      });
+    } catch (e) {
+      log(e && e.name === 'NotAllowedError' ? '카메라 권한을 허락하지 않았어요' : `OBS 카메라를 열지 못했어요: ${e && e.message}`, 'warn');
+      return;
+    }
+    attachStream(stream, 'cam');
+  }
+
+  function attachStream(stream, kind) {
+    if (S.alerts.notify && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().then(updNotifState).catch(() => {});
+    }
+    clearSource();
+    src.stream = stream;
+    src.track = stream.getVideoTracks()[0];
+    src.mode = 'share';
+    src.kind = kind; // 'screen' 화면 공유 | 'cam' OBS 가상 카메라
+    src.label = src.track.label || '';
+    src.lastFrameAt = Date.now();
+    src.startedAt = Date.now(); // 거탐 알림 잠깐 쉬기(LIE_GRACE_MS)에 써요
+    src.track.addEventListener('ended', () => {
+      if (src.mode !== 'share' || !src.stream || src.stream !== stream) return;
+      clearSource();
+      // 소리 없이 화면에만 (사용자 요청: 메이플이 켜지고 꺼질 때마다 삐삐삐가 울렸음)
+      fireAlert('system', 'share-ended', kind === 'cam' ? 'OBS 카메라가 끊겼어요' : '화면 공유가 끊겼어요', { force: true, silent: true });
+      updShareUi();
+    });
+    if ('MediaStreamTrackProcessor' in window) {
+      const proc = new MediaStreamTrackProcessor({ track: src.track });
+      src.reader = proc.readable.getReader();
+      readLoop(src.reader);
+    } else {
+      const v = document.createElement('video');
+      v.muted = true; v.playsInline = true; v.style.cssText = 'position:fixed;left:-9999px;width:2px;height:2px;';
+      document.body.appendChild(v);
+      v.srcObject = stream;
+      v.play().catch(() => {});
+      src.video = v;
+    }
+    log(`${kind === 'cam' ? 'OBS 카메라 연결' : '화면 공유 시작'}${src.label ? `: ${src.label}` : ''}`, 'ok');
+    updShareUi();
+  }
+
+  function stopSource() {
+    const was = src.mode;
+    clearSource();
+    if (was === 'share') log(src.kind === 'cam' ? 'OBS 카메라를 멈췄어요' : '화면 공유를 멈췄어요');
+    else if (was === 'image') log('스크린샷 시험을 끝냈어요');
+    updShareUi();
+  }
+
+  async function loadTestImage(file) {
+    if (!file) return;
+    let bmp;
+    try { bmp = await createImageBitmap(file); } catch (e) { log('이미지를 열지 못했어요', 'warn'); return; }
+    clearSource();
+    fc.width = bmp.width; fc.height = bmp.height;
+    fctx.drawImage(bmp, 0, 0);
+    try { bmp.close(); } catch (e) { /* 무시 */ }
+    src.mode = 'image'; src.w = fc.width; src.h = fc.height; src.seq = 1; src.drawnSeq = 1; src.lastFrameAt = Date.now();
+    src.label = file.name;
+    log(`스크린샷 시험: ${file.name} (${src.w}×${src.h})`, 'ok');
+    updShareUi();
+    if (S.minimap.roi) { mm.lastScan = Date.now(); scanMinimap(); }
+  }
+
+  function updShareUi() {
+    const st = $('shareState');
+    const cam = src.mode === 'share' && src.kind === 'cam';
+    if (src.mode === 'share') { st.textContent = cam ? 'OBS 카메라 보는 중' : '화면 공유 중'; st.classList.add('live'); }
+    else if (src.mode === 'image') { st.textContent = '스크린샷 시험 중'; st.classList.remove('live'); }
+    else { st.textContent = '화면 공유 안 함'; st.classList.remove('live'); }
+    $('btnShare').hidden = src.mode === 'share';
+    if ($('btnCam')) $('btnCam').hidden = src.mode === 'share';
+    $('btnStop').hidden = src.mode === 'none';
+    $('btnStop').textContent = src.mode === 'image' ? '시험 끝내기' : cam ? '카메라 중지' : '공유 중지';
+    $('previewEmpty').hidden = src.mode !== 'none';
+    updRoiTexts();
+  }
+
+  // ROI를 현재 프레임 크기에 맞춰요 (지정 당시 크기와 다르면 비율대로).
+  const roiWarned = new Set();
+  function getRoi(o, label) {
+    if (!o || !o.roi || !src.w || !src.h) return null;
+    let r = o.roi;
+    let scaled = false;
+    if (o.ref && o.ref.w && o.ref.h && (o.ref.w !== src.w || o.ref.h !== src.h)) {
+      const fx = src.w / o.ref.w, fy = src.h / o.ref.h;
+      r = { x: r.x * fx, y: r.y * fy, w: r.w * fx, h: r.h * fy };
+      scaled = true;
+      const k = `${label}|${src.w}x${src.h}`;
+      if (label && !roiWarned.has(k)) {
+        roiWarned.add(k);
+        log(`${label}: 화면 크기가 지정할 때(${o.ref.w}×${o.ref.h})와 달라서 비율대로 맞췄어요. 다시 지정하면 더 정확해요.`, 'warn');
+      }
+    }
+    const x = clamp(Math.round(r.x), 0, src.w - 1), y = clamp(Math.round(r.y), 0, src.h - 1);
+    const w = clamp(Math.round(r.w), 1, src.w - x), h = clamp(Math.round(r.h), 1, src.h - y);
+    return { x, y, w, h, scaled };
+  }
+
+  // ───────────────────────── 학습 데이터 (IndexedDB) ─────────────────────────
+  const LABELS = {
+    minimap: ['rune_detected', 'rune_true', 'rune_false', 'rune_missed', 'auto_rune', 'auto_none'],
+    frame: ['lie_detected', 'lie_true', 'lie_false', 'lie_missed', 'lie_uncertain'],
+  };
+  const DB = (() => {
+    let dbp = null;
+    const rq2p = (rq) => new Promise((res, rej) => { rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error); });
+    function open() {
+      if (dbp) return dbp;
+      dbp = new Promise((res, rej) => {
+        let rq;
+        try { rq = indexedDB.open('maple-alert', 1); } catch (e) { rej(e); return; }
+        rq.onupgradeneeded = () => {
+          const st = rq.result.createObjectStore('samples', { keyPath: 'id', autoIncrement: true });
+          st.createIndex('label', 'label');
+        };
+        rq.onsuccess = () => res(rq.result);
+        rq.onerror = () => rej(rq.error);
+      });
+      dbp.catch(() => { dbp = null; });
+      return dbp;
+    }
+    async function os(mode) { const db = await open(); return db.transaction('samples', mode).objectStore('samples'); }
+    return {
+      async add(rec) { return rq2p((await os('readwrite')).add(rec)); },
+      async relabel(id, label) {
+        const st = await os('readwrite');
+        const r = await rq2p(st.get(id));
+        if (!r) return false;
+        r.label = label;
+        await rq2p(st.put(r));
+        return true;
+      },
+      async counts() {
+        const st = await os('readonly');
+        const idx = st.index('label');
+        const out = {};
+        for (const l of [...LABELS.minimap, ...LABELS.frame]) out[l] = await rq2p(idx.count(l));
+        return out;
+      },
+      async all() { return rq2p((await os('readonly')).getAll()); },
+      async clear() { return rq2p((await os('readwrite')).clear()); },
+    };
+  })();
+
+  const canvasToBlob = (c, type, q) => new Promise((res) => c.toBlob((b) => res(b), type, q));
+
+  function minimapBlob(img) {
+    img = img || mm.last;
+    if (!img) return Promise.resolve(null);
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    c.getContext('2d').putImageData(img, 0, 0);
+    return canvasToBlob(c, 'image/png');
+  }
+  // toBlob은 호출하는 순간의 그림을 복사해요. 그래서 다음 틱에 fc가 바뀌어도 괜찮아요.
+  function frameBlob() {
+    if (src.mode === 'none' || !src.w) return Promise.resolve(null);
+    return canvasToBlob(fc, 'image/jpeg', 0.92);
+  }
+
+  async function saveSample(kind, label, blobP, meta) {
+    try {
+      const blob = await blobP;
+      if (!blob) return null;
+      const id = await DB.add({ ts: Date.now(), kind, label, mime: blob.type, blob, meta: meta || {} });
+      refreshCountsSoon();
+      return id;
+    } catch (e) {
+      log(`학습 데이터 저장 실패: ${e && e.message}`, 'warn');
+      return null;
+    }
+  }
+  async function relabelSample(idP, label) {
+    try {
+      const id = await idP;
+      if (id == null) return;
+      await DB.relabel(id, label);
+      refreshCountsSoon();
+    } catch (e) { log(`라벨 바꾸기 실패: ${e && e.message}`, 'warn'); }
+  }
+
+  let countTimer = null;
+  function refreshCountsSoon() { clearTimeout(countTimer); countTimer = setTimeout(refreshCounts, 400); }
+  async function refreshCounts() {
+    const tb = $('countTable');
+    try {
+      const c = await DB.counts();
+      let total = 0;
+      tb.innerHTML = '';
+      for (const kind of ['minimap', 'frame']) {
+        for (const l of LABELS[kind]) {
+          total += c[l] || 0;
+          const tr = document.createElement('tr');
+          tr.innerHTML = `<td>${kind === 'minimap' ? '미니맵' : '화면'}</td><td>${l}</td><td>${c[l] || 0}</td>`;
+          tb.appendChild(tr);
+        }
+      }
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td></td><td><b>합계</b></td><td><b>${total}</b></td>`;
+      tb.appendChild(tr);
+    } catch (e) {
+      tb.innerHTML = '<tr><td>저장소를 열지 못했어요</td></tr>';
+    }
+  }
+
+  // STORE(무압축) ZIP 직접 만들기
+  const CRC_T = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+    return t;
+  })();
+  function crc32(u8) {
+    let c = 0xFFFFFFFF;
+    for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xFF] ^ (c >>> 8);
+    return (c ^ 0xFFFFFFFF) >>> 0;
+  }
+  function dosTime(d) {
+    return {
+      time: (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1),
+      date: ((Math.max(1980, d.getFullYear()) - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(),
+    };
+  }
+  async function buildZip(entries, onProgress) {
+    const enc = new TextEncoder();
+    const parts = [], cparts = [];
+    let offset = 0;
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const nameB = enc.encode(e.name);
+      const data = e.data instanceof Uint8Array ? e.data : new Uint8Array(await e.data.arrayBuffer());
+      const crc = crc32(data);
+      const size = data.length;
+      const { time, date } = dosTime(e.date || new Date());
+      const lh = new DataView(new ArrayBuffer(30));
+      lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+      lh.setUint16(10, time, true); lh.setUint16(12, date, true); lh.setUint32(14, crc, true);
+      lh.setUint32(18, size, true); lh.setUint32(22, size, true); lh.setUint16(26, nameB.length, true); lh.setUint16(28, 0, true);
+      parts.push(lh.buffer, nameB, e.data instanceof Uint8Array ? data : e.data);
+      const ch = new DataView(new ArrayBuffer(46));
+      ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true);
+      ch.setUint16(10, 0, true); ch.setUint16(12, time, true); ch.setUint16(14, date, true); ch.setUint32(16, crc, true);
+      ch.setUint32(20, size, true); ch.setUint32(24, size, true); ch.setUint16(28, nameB.length, true);
+      ch.setUint16(30, 0, true); ch.setUint16(32, 0, true); ch.setUint16(34, 0, true); ch.setUint16(36, 0, true);
+      ch.setUint32(38, 0, true); ch.setUint32(42, offset, true);
+      cparts.push(ch.buffer, nameB);
+      offset += 30 + nameB.length + size;
+      if (onProgress) onProgress(i + 1, entries.length);
+    }
+    let cdSize = 0;
+    for (const p of cparts) cdSize += p.byteLength;
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true); end.setUint16(4, 0, true); end.setUint16(6, 0, true);
+    end.setUint16(8, entries.length, true); end.setUint16(10, entries.length, true);
+    end.setUint32(12, cdSize, true); end.setUint32(16, offset, true); end.setUint16(20, 0, true);
+    return new Blob([...parts, ...cparts, end.buffer], { type: 'application/zip' });
+  }
+
+  function stamp(d) {
+    return `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}-${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+  }
+  function download(blob, name) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+
+  async function exportZip() {
+    const ds = $('dataState');
+    try {
+      ds.textContent = '자료를 읽는 중…';
+      const recs = await DB.all();
+      if (!recs.length) { ds.textContent = '저장된 자료가 없어요'; return; }
+      const csv = ['file,label,ts,mapHash,roi'];
+      const jsonl = [];
+      const entries = [];
+      for (const r of recs) {
+        const d = new Date(r.ts);
+        const ext = r.mime === 'image/png' ? 'png' : 'jpg';
+        const name = `${r.kind}/${r.label}/${stamp(d)}_${r.id}.${ext}`;
+        entries.push({ name, data: r.blob, date: d });
+        const m = r.meta || {};
+        const roi = m.roi ? `${m.roi.x};${m.roi.y};${m.roi.w};${m.roi.h}` : '';
+        csv.push(`${name},${r.label},${r.ts},${m.mapHash || ''},${roi}`);
+        jsonl.push(JSON.stringify({ file: name, id: r.id, ts: r.ts, kind: r.kind, label: r.label, meta: m }));
+      }
+      entries.push({ name: 'labels.csv', data: new TextEncoder().encode(csv.join('\n') + '\n'), date: new Date() });
+      entries.push({ name: 'meta.jsonl', data: new TextEncoder().encode(jsonl.join('\n') + '\n'), date: new Date() });
+      const zip = await buildZip(entries, (i, n) => { if (i % 20 === 0 || i === n) ds.textContent = `묶는 중… ${i}/${n}`; });
+      const d = new Date();
+      download(zip, `maple-alert-data-${stamp(d).slice(0, 13)}.zip`);
+      ds.textContent = `${recs.length}개를 ZIP으로 내보냈어요 (${(zip.size / 1048576).toFixed(1)}MB)`;
+      log(`학습 데이터 ${recs.length}개 ZIP 내보내기`, 'ok');
+    } catch (e) {
+      ds.textContent = `내보내기 실패: ${e && e.message}`;
+    }
+  }
+
+  // ───────────────────────── 미니맵 (룬 · 유저) ─────────────────────────
+  const mm = {
+    last: null, gray: null, hash: '', roi: null, lastScan: 0,
+    // 맵 이동 확인: title=지금 맵 이름 글자 모양, stableSince=그 맵이 된 때, leftAt=자리 잡은 맵에서 다른 맵으로 옮긴 때
+    map: { title: null, stableSince: 0, leftAt: 0, pending: 0 },
+    rune: { hits: 0, miss: 0, active: false, cands: [], passed: [] },
+    user: { hits: 0, miss: 0, active: false, cands: [], passed: [] },
+  };
+  let pickMode = null; // 'rune' | 'user'
+  let runeIconGray = null;
+
+  function grayOf(img) {
+    const n = img.width * img.height, d = img.data, g = new Float32Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) g[i] = 0.299 * d[j] + 0.587 * d[j + 1] + 0.114 * d[j + 2];
+    return g;
+  }
+
+  // 맵 식별값: 9×8 칸 밝기 평균 → 옆 칸 비교 64비트
+  function dHash(gray, w, h) {
+    const cells = new Float32Array(72);
+    for (let cy = 0; cy < 8; cy++) {
+      const y0 = Math.floor((cy * h) / 8), y1 = Math.max(y0 + 1, Math.floor(((cy + 1) * h) / 8));
+      for (let cx = 0; cx < 9; cx++) {
+        const x0 = Math.floor((cx * w) / 9), x1 = Math.max(x0 + 1, Math.floor(((cx + 1) * w) / 9));
+        let s = 0, n = 0;
+        for (let y = y0; y < y1 && y < h; y++) for (let x = x0; x < x1 && x < w; x++) { s += gray[y * w + x]; n++; }
+        cells[cy * 9 + cx] = n ? s / n : 0;
+      }
+    }
+    let bits = '';
+    for (let cy = 0; cy < 8; cy++) for (let cx = 0; cx < 8; cx++) bits += cells[cy * 9 + cx] > cells[cy * 9 + cx + 1] ? '1' : '0';
+    return bits;
+  }
+  function hamming(a, b) {
+    if (!a || !b || a.length !== b.length) return 64;
+    let d = 0;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) d++;
+    return d;
+  }
+
+  function findBlobs(img, rule) {
+    const { width: w, height: h, data } = img;
+    const n = w * h;
+    const [cr, cg, cb] = rule.color;
+    const tol = rule.tol;
+    const mask = new Uint8Array(n);
+    if (rule.match === 'pink') {
+      // 예전 PowerShell 알리미 기준: 분홍~보라 (R>125, B>130, R·B 둘 다 G보다 27 넘게 큼, R·B 차이 95 미만)
+      for (let i = 0, j = 0; i < n; i++, j += 4) {
+        const R = data[j], G = data[j + 1], B = data[j + 2];
+        if (R > 125 && B > 130 && Math.min(R, B) > G + 27 && Math.abs(R - B) < 95) mask[i] = 1;
+      }
+    } else {
+      for (let i = 0, j = 0; i < n; i++, j += 4) {
+        if (Math.abs(data[j] - cr) <= tol && Math.abs(data[j + 1] - cg) <= tol && Math.abs(data[j + 2] - cb) <= tol) mask[i] = 1;
+      }
+    }
+    const stack = new Int32Array(n);
+    const out = [];
+    let count = 0;
+    for (let s = 0; s < n; s++) {
+      if (mask[s] !== 1) continue;
+      if (++count > 300) break;
+      let sp = 0;
+      stack[sp++] = s;
+      mask[s] = 2;
+      let x0 = w, y0 = h, x1 = -1, y1 = -1, area = 0, sx = 0, sy = 0;
+      while (sp > 0) {
+        const p = stack[--sp];
+        const x = p % w, y = (p - x) / w;
+        area++; sx += x; sy += y;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (let dy = -1; dy <= 1; dy++) {
+          const yy = y + dy;
+          if (yy < 0 || yy >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            const xx = x + dx;
+            if (xx < 0 || xx >= w) continue;
+            const q = yy * w + xx;
+            if (mask[q] === 1) { mask[q] = 2; stack[sp++] = q; }
+          }
+        }
+      }
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+      if (area < rule.minArea || area > rule.maxArea) continue;
+      if (Math.max(bw, bh) / Math.min(bw, bh) > 3) continue;
+      if (area / (bw * bh) < 0.2) continue;
+      out.push({ x0, y0, x1, y1, area, cx: sx / area, cy: sy / area });
+    }
+    return out;
+  }
+
+  // 템플릿(T, tw×th)과 이미지(I, iw×ih)의 (x0,y0) 위치 NCC
+  function nccAt(I, iw, ih, x0, y0, T, tw, th) {
+    const n = tw * th;
+    let si = 0, si2 = 0, st = 0, st2 = 0, sit = 0;
+    for (let y = 0; y < th; y++) {
+      const ro = (y0 + y) * iw + x0, to = y * tw;
+      for (let x = 0; x < tw; x++) {
+        const a = I[ro + x], b = T[to + x];
+        si += a; si2 += a * a; st += b; st2 += b * b; sit += a * b;
+      }
+    }
+    const vi = si2 - (si * si) / n, vt = st2 - (st * st) / n;
+    if (vi < 1e-3 || vt < 1e-3) return 0;
+    return (sit - (si * st) / n) / Math.sqrt(vi * vt);
+  }
+
+  function verifyIcon(blob) {
+    if (!runeIcon || !runeIconGray) return 1;
+    const iw = mm.last.width, ih = mm.last.height, tw = runeIcon.w, th = runeIcon.h;
+    if (tw > iw || th > ih) return 1;
+    const ox = Math.round(blob.cx - tw / 2), oy = Math.round(blob.cy - th / 2);
+    let best = -1;
+    for (let dy = -3; dy <= 3; dy++) {
+      for (let dx = -3; dx <= 3; dx++) {
+        const x0 = clamp(ox + dx, 0, iw - tw), y0 = clamp(oy + dy, 0, ih - th);
+        const s = nccAt(mm.gray, iw, ih, x0, y0, runeIconGray, tw, th);
+        if (s > best) best = s;
+      }
+    }
+    return best;
+  }
+
+  function isIgnored(blob) {
+    for (const ig of ignoreList) {
+      if (hamming(ig.hash, mm.hash) > 10) continue;
+      for (const [x, y] of ig.pts) if (Math.hypot(blob.cx - x, blob.cy - y) <= 4) return true;
+    }
+    return false;
+  }
+
+  // 마름모 모양 점수 (예전 알리미 기준: 채움률 0.33~0.72, 마름모와 겹침 비율)
+  function diamondScore(img, b, rule) {
+    const bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1;
+    if (bw < 5 || bh < 5) return 1; // 너무 작으면 모양을 판단할 수 없어 통과
+    const cov = b.area / (bw * bh);
+    if (cov < 0.33 || cov > 0.72) return 0;
+    const [cr, cg, cb] = rule.color, tol = rule.tol, d = img.data, w = img.width;
+    const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2;
+    let agree = 0, union = 0;
+    for (let y = b.y0; y <= b.y1; y++) {
+      for (let x = b.x0; x <= b.x1; x++) {
+        const j = (y * w + x) * 4;
+        const actual = rule.match === 'pink'
+          ? d[j] > 125 && d[j + 2] > 130 && Math.min(d[j], d[j + 2]) > d[j + 1] + 27 && Math.abs(d[j] - d[j + 2]) < 95
+          : Math.abs(d[j] - cr) <= tol && Math.abs(d[j + 1] - cg) <= tol && Math.abs(d[j + 2] - cb) <= tol;
+        const expected = Math.abs(x - cx) / (bw / 2) + Math.abs(y - cy) / (bh / 2) <= 1.03;
+        if (expected && actual) agree++;
+        if (expected || actual) union++;
+      }
+    }
+    return agree / Math.max(1, union);
+  }
+
+  const mmMeta = () => ({
+    mapHash: mm.hash, roi: mm.roi && { x: mm.roi.x, y: mm.roi.y, w: mm.roi.w, h: mm.roi.h },
+    blobs: blobMeta(mm.rune.passed || []), cands: blobMeta(mm.rune.cands || []), color: S.rules.rune.color, tol: S.rules.rune.tol, match: S.rules.rune.match,
+  });
+  const blobMeta = (bs) => bs.map((b) => ({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, area: b.area, cx: Math.round(b.cx * 100) / 100, cy: Math.round(b.cy * 100) / 100, p: b.prob == null ? undefined : Math.round(b.prob * 1000) / 1000 }));
+
+  // 맵 이름 글자 (미니맵 바로 위의 흰 글씨 "지역 / 맵 이름") 모양.
+  // 예전엔 미니맵 그림의 모양 값으로 맵 이동을 봤는데, 미니맵이 반투명이라 뒤의 게임 화면이 비쳐서
+  // 같은 맵에서도 크게 흔들렸어요(실측: 64칸 중 10~27칸 바뀜 → 가만히 있다 움직이기만 해도 '맵 이동'으로 보고
+  // 새로 생긴 룬 알림을 막았음). 맵 이름 글자는 같은 맵 0.10~0.16, 다른 맵 0.68~0.74 로 확실히 갈려요.
+  // 위치는 1920×1080 기준으로 미니맵 영역 왼쪽 위에서 오른쪽 50, 위로 62 (높이 54).
+  function titleMask(r) {
+    if (!src.h) return null;
+    const s = src.h / 1080;
+    const x = Math.max(0, Math.round(r.x + 50 * s)), y = Math.max(0, Math.round(r.y - 62 * s));
+    const w = Math.min(src.w - x, Math.round(r.w - 50 * s)), h = Math.min(r.y - y, Math.round(54 * s));
+    if (w < 20 || h < 8) return null;
+    let img;
+    try { img = fctx.getImageData(x, y, w, h); } catch (e) { return null; }
+    const d = img.data, m = new Uint8Array(w * h);
+    let n = 0;
+    for (let i = 0, j = 0; i < m.length; i++, j += 4) {
+      const mx = Math.max(d[j], d[j + 1], d[j + 2]), mn = Math.min(d[j], d[j + 1], d[j + 2]);
+      if (mn > 185 && mx - mn < 45) { m[i] = 1; n++; }
+    }
+    // 글자는 획이 가늘어서 위·아래·옆이 다 흰 '속이 찬' 점이 거의 없어요(실측 0%).
+    // 창이 가리거나(이벤트 창 48%) 미니맵이 접혀서 하늘 구름이 보이면 뭉텅이라 속이 차요 → 글자 아님.
+    let inner = 0;
+    for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+      const i = y * w + x;
+      if (m[i] && m[i - 1] && m[i + 1] && m[i - w] && m[i + w]) inner++;
+    }
+    return { m, n, solid: n ? inner / n : 0 };
+  }
+  function maskDiff(a, b) {
+    if (!a || !b || a.m.length !== b.m.length) return 1;
+    let x = 0, u = 0;
+    for (let i = 0; i < a.m.length; i++) if (a.m[i] | b.m[i]) { u++; if (a.m[i] !== b.m[i]) x++; }
+    return u ? x / u : 0;
+  }
+
+  // 맵 이름 글자가 0.5초 넘게 크게 달라지면 맵이 바뀐 걸로 봐요.
+  // 10초 넘게 한 맵에 있다가 바뀐 때만 '맵 이동'으로 기록해요. 글자가 안 보이면(창이 가렸거나
+  // 영역 밖) 판단을 안 해서 룬 알림이 막히지 않아요.
+  function trackMap(now) {
+    const m = mm.map, t = mm.title;
+    if (!t || t.n < 30 || t.solid > 0.15) { m.pending = 0; return; } // 글자가 안 보이거나 글자가 아닌 것(창·구름)
+    if (!m.title) { m.title = t; m.stableSince = now; m.pending = 0; return; } // 알리미를 켠 순간의 맵은 '방금 들어옴'이 아니에요
+    if (maskDiff(t, m.title) <= 0.4) { m.pending = 0; return; }
+    if (++m.pending < 2) return;
+    if (now - m.stableSince >= 10000) { m.leftAt = now; log('맵이 바뀌었어요 (맵 이름 글자가 달라짐)'); }
+    m.title = t; m.stableSince = now; m.pending = 0;
+  }
+
+  function decideRune(passed, ctx) {
+    const rr = S.rules.rune, rs = mm.rune;
+    rs.passed = passed;
+    if (passed.length) { rs.hits++; rs.miss = 0; } else { rs.miss++; rs.hits = 0; }
+    const arrive = (Number(rr.arriveSec) || 0) * 1000;
+    if (rs.hits >= rr.confirm && !rs.active && arrive > 0 && mm.map.leftAt && Date.now() - mm.map.leftAt < arrive) {
+      // 일퀘처럼 맵을 옮겼을 때 이미 있던 룬: 조용히 '있음'으로만 두고(다시 알림도 안 함), 사라졌다 다시 생기면 그때 알려요
+      rs.active = true;
+      rs.quiet = true;
+      rs.lastAlert = Date.now();
+      log('맵에 들어올 때 이미 있던 룬이라 알리지 않았어요');
+    } else if (rs.hits >= rr.confirm && !rs.active) {
+      rs.active = true;
+      rs.quiet = false;
+      const snapBlobs = passed.map((b) => ({ ...b }));
+      const snapCands = blobMeta(rs.cands);
+      const sample = () => saveSample('minimap', 'rune_detected', minimapBlob(ctx.img), { mapHash: ctx.hash, roi: ctx.roi, blobs: blobMeta(snapBlobs), cands: snapCands, color: rr.color, tol: rr.tol, match: rr.match });
+      fireAlert('rune', 'rune', '룬이 생겼어요', { feedback: 'rune', sample, mmImg: ctx.img, blobs: snapBlobs, hash: ctx.hash });
+      rs.lastAlert = Date.now();
+    } else if (rs.active && !rs.quiet && passed.length && rr.repeatSec > 0 && Date.now() - (rs.lastAlert || 0) >= Math.max(10, rr.repeatSec) * 1000) {
+      // 예전 알리미처럼: 룬을 안 먹고 있으면 다시 알려요
+      rs.lastAlert = Date.now();
+      const snapBlobs = passed.map((b) => ({ ...b }));
+      fireAlert('rune', 'rune-again', '룬을 아직 안 먹었어요', { force: true, feedback: 'rune', mmImg: ctx.img, blobs: snapBlobs, hash: ctx.hash });
+    }
+    if (rs.active && rs.miss >= rr.clear) { rs.active = false; rs.quiet = false; log('룬이 사라졌어요'); }
+    const probs = passed.length && passed[0].prob != null ? ` · 모델 ${Math.max(...passed.map((b) => b.prob)).toFixed(2)}` : '';
+    $('runeStat').textContent = `후보 ${rs.cands.length} · 통과 ${passed.length}${probs}`;
+  }
+
+  // ── 우리 룬 모델 (작은 CNN, models/rune_cnn.onnx) ──
+  const runeCnn = { worker: null, ready: false, busy: false, seq: 0, pending: null, size: 24, info: null };
+  async function initRuneCnn() {
+    const st = $('runeCnnState');
+    if (location.protocol === 'file:') { st.textContent = 'start.bat으로 열어야 써요'; return; }
+    let info = null;
+    if ((await modelList())['rune_cnn.onnx']) {
+      try {
+        const r = await fetch('models/rune_cnn.json', { cache: 'no-store' });
+        if (r.ok) info = await r.json();
+      } catch (e) { info = null; }
+    }
+    if (!info) { st.textContent = '없음 (학습 데이터를 모아 학습시키면 생겨요)'; return; }
+    runeCnn.info = info;
+    runeCnn.size = info.size || 24;
+    st.textContent = '불러오는 중…';
+    try { runeCnn.worker = new Worker('js/rune-worker.js'); } catch (e) { st.textContent = `오류: ${e && e.message}`; return; }
+    runeCnn.worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'ready') {
+        runeCnn.ready = true;
+        st.textContent = `준비됨 (${info.trained || '날짜 모름'} · 샘플 ${info.samples ?? '?'}개)`;
+        log('우리 룬 모델 준비', 'ok');
+      } else if (m.type === 'error') {
+        st.textContent = `오류: ${m.msg}`;
+      } else if (m.type === 'result') {
+        runeCnn.busy = false;
+        const p = runeCnn.pending;
+        if (!p || p.seq !== m.seq || src.mode === 'none' || !S.rules.rune.enabled) return;
+        if (m.err) { decideRune(p.blobs, p.ctx); return; }
+        p.blobs.forEach((b, i) => { b.prob = m.probs[i]; });
+        decideRune(p.blobs.filter((b) => b.prob >= S.rules.rune.cnnThr), p.ctx);
+      }
+    };
+    runeCnn.worker.onerror = () => { runeCnn.busy = false; };
+    runeCnn.worker.postMessage({ type: 'init', model: '../models/rune_cnn.onnx' });
+  }
+  // 덩어리 중심을 가운데 둔 size×size 조각 (밖은 0). 학습 도구(tools/train_rune.py)와 똑같이 잘라야 해요.
+  function runePatches(img, blobs, size) {
+    const half = size >> 1, n = size * size, out = new Float32Array(blobs.length * 3 * n);
+    const { width: w, height: h, data: d } = img;
+    blobs.forEach((b, k) => {
+      const ox = Math.floor(b.cx + 0.5) - half, oy = Math.floor(b.cy + 0.5) - half;
+      const base = k * 3 * n;
+      for (let y = 0; y < size; y++) {
+        const yy = oy + y;
+        if (yy < 0 || yy >= h) continue;
+        for (let x = 0; x < size; x++) {
+          const xx = ox + x;
+          if (xx < 0 || xx >= w) continue;
+          const j = (yy * w + xx) * 4, i = y * size + x;
+          out[base + i] = d[j] / 255; out[base + n + i] = d[j + 1] / 255; out[base + 2 * n + i] = d[j + 2] / 255;
+        }
+      }
+    });
+    return out;
+  }
+  function runRuneCnn(blobs, ctx) {
+    const data = runePatches(ctx.img, blobs, runeCnn.size);
+    runeCnn.busy = true;
+    runeCnn.busyAt = Date.now();
+    runeCnn.seq++;
+    runeCnn.pending = { seq: runeCnn.seq, blobs, ctx, at: Date.now() };
+    runeCnn.worker.postMessage({ type: 'run', seq: runeCnn.seq, n: blobs.length, size: runeCnn.size, data: data.buffer }, [data.buffer]);
+  }
+
+  function scanMinimap() {
+    const r = getRoi(S.minimap, '미니맵 영역');
+    mm.roi = r;
+    if (!r) return;
+    let img;
+    try { img = fctx.getImageData(r.x, r.y, r.w, r.h); } catch (e) { return; }
+    mm.last = img;
+    mm.gray = grayOf(img);
+    mm.hash = dHash(mm.gray, img.width, img.height);
+    mm.title = titleMask(r);
+    trackMap(Date.now());
+
+    // 룬
+    const rr = S.rules.rune, rs = mm.rune;
+    if (rr.enabled) {
+      rs.cands = findBlobs(img, rr);
+      const pre = rs.cands.filter((b) => !isIgnored(b)
+        && (!rr.shape || (b.shape = diamondScore(img, b, rr)) >= 0.7)
+        && (b.ncc = verifyIcon(b)) >= (runeIcon ? rr.verify : 0));
+      const ctx = { img, hash: mm.hash, roi: { x: r.x, y: r.y, w: r.w, h: r.h } };
+      if (rr.cnn && runeCnn.ready && pre.length) {
+        // 우리 모델로 한 번 더 확인 (워커가 바쁘면 이번 검사는 건너뛰어요)
+        if (!runeCnn.busy) runRuneCnn(pre, ctx);
+      } else {
+        decideRune(pre, ctx);
+      }
+    } else {
+      rs.cands = []; rs.passed = []; rs.hits = 0; rs.miss = 0; rs.active = false;
+      $('runeStat').textContent = '';
+    }
+
+    // 다른 유저
+    const ur = S.rules.user, us = mm.user;
+    if (ur.enabled) {
+      us.cands = findBlobs(img, ur);
+      us.passed = us.cands;
+      if (us.passed.length) { us.hits++; us.miss = 0; } else { us.miss++; us.hits = 0; }
+      if (us.hits >= ur.confirm && !us.active) {
+        us.active = true;
+        fireAlert('user', 'user', `다른 유저가 미니맵에 있어요 (${us.passed.length}명)`);
+      }
+      if (us.active && us.miss >= ur.clear) { us.active = false; log('다른 유저가 나갔어요'); }
+      $('userStat').textContent = `${us.passed.length}명`;
+    } else {
+      us.cands = []; us.passed = []; us.hits = 0; us.miss = 0; us.active = false;
+      $('userStat').textContent = '';
+    }
+    drawMmZoom();
+  }
+
+  const mmTmp = document.createElement('canvas');
+  function drawMmZoom() {
+    const c = $('mmZoom'), ctx = c.getContext('2d');
+    if (!mm.last) {
+      c.width = 240; c.height = 120;
+      ctx.fillStyle = '#000'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = '#9a98b3'; ctx.font = '12px sans-serif';
+      ctx.fillText(S.minimap.roi ? '화면을 기다리는 중' : '미니맵 영역을 지정해 주세요', 10, 64);
+      return;
+    }
+    const img = mm.last;
+    const z = clamp(Math.floor(360 / img.width), 1, 6);
+    if (c.width !== img.width * z || c.height !== img.height * z) { c.width = img.width * z; c.height = img.height * z; }
+    mmTmp.width = img.width; mmTmp.height = img.height;
+    mmTmp.getContext('2d').putImageData(img, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(mmTmp, 0, 0, c.width, c.height);
+    ctx.lineWidth = 2;
+    const box = (b, col) => { ctx.strokeStyle = col; ctx.strokeRect(b.x0 * z - 2, b.y0 * z - 2, (b.x1 - b.x0 + 1) * z + 4, (b.y1 - b.y0 + 1) * z + 4); };
+    for (const b of mm.rune.cands) box(b, '#b88cff');
+    for (const b of mm.rune.passed) box(b, '#ff3b3b');
+    for (const b of mm.user.passed) box(b, '#ff9f1a');
+  }
+
+  function updSwatches() {
+    const s = (c) => `rgb(${c[0]},${c[1]},${c[2]})`;
+    $('swRune').style.background = s(S.rules.rune.color);
+    $('swRune').title = `RGB ${S.rules.rune.color.join(', ')}`;
+    $('swUser').style.background = s(S.rules.user.color);
+    $('swUser').title = `RGB ${S.rules.user.color.join(', ')}`;
+  }
+
+  function setRuneIcon(icon) {
+    runeIcon = icon;
+    runeIconGray = null;
+    if (icon) {
+      store.set('ma.runeIcon', icon);
+      const im = new Image();
+      im.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = icon.w; c.height = icon.h;
+        const x = c.getContext('2d');
+        x.drawImage(im, 0, 0);
+        runeIconGray = grayOf(x.getImageData(0, 0, icon.w, icon.h));
+      };
+      im.src = icon.dataUrl;
+    } else store.del('ma.runeIcon');
+    $('runeIconState').textContent = icon ? `있음 (${icon.w}×${icon.h})` : '없음';
+  }
+
+  function learnRuneIcon(img, b) {
+    const x0 = Math.max(0, b.x0 - 2), y0 = Math.max(0, b.y0 - 2);
+    const x1 = Math.min(img.width - 1, b.x1 + 2), y1 = Math.min(img.height - 1, b.y1 + 2);
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    c.getContext('2d').putImageData(img, 0, 0);
+    const o = document.createElement('canvas');
+    o.width = w; o.height = h;
+    o.getContext('2d').drawImage(c, x0, y0, w, h, 0, 0, w, h);
+    setRuneIcon({ dataUrl: o.toDataURL('image/png'), w, h });
+    log(`룬 아이콘을 학습했어요 (${w}×${h})`, 'ok');
+  }
+
+  function updIgnoreState() {
+    $('ignoreState').textContent = `${ignoreList.length}개`;
+    const el = $('lieIgnoreState');
+    if (el) el.textContent = `${lieIgnore.length}개`;
+  }
+  // 거탐 오알림 자리 기억: 같은 자리(겹침 50% 이상)에 낮은 점수로 다시 잡히면 빼요.
+  // 바로 알림이 가는 높은 점수(기준+0.3, 기본 0.75 이상)는 절대 빼지 않아요. 진짜 거탐은 보통 0.9 넘게 나와요.
+  const nIou = (a, b) => {
+    const iw = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+    const ih = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+    const inter = iw * ih, uni = a.w * a.h + b.w * b.h - inter;
+    return uni > 0 ? inter / uni : 0;
+  };
+  function rememberLieFp(boxes, w, h) {
+    if (!boxes || !boxes.length || !w || !h) return 0;
+    let n = 0;
+    for (const b of boxes) {
+      if (!b || !(b.w > 0) || !(b.h > 0)) continue;
+      lieIgnore.push({ x: b.x / w, y: b.y / h, w: b.w / w, h: b.h / h, at: Date.now() });
+      n++;
+    }
+    while (lieIgnore.length > 50) lieIgnore.shift();
+    saveLieIgnore();
+    updIgnoreState();
+    return n;
+  }
+
+  // ───────────────────────── 거짓말 탐지기 (YOLO) ─────────────────────────
+  const yolo = {
+    worker: null, ready: false, busy: false, error: null, seq: 0, lastRun: 0,
+    hits: 0, low: 0, active: false, last: null, lastUncertain: 0, pending: null,
+  };
+  // 어떤 모델을 쓸지 정해요 (models/models.json 기준).
+  // 기본 자리: 고른 모델 → 우리 모델(lie_n_int8) → 원래 기본 모델(lie_int8) → 없으면 새 유형 모델이 기본 자리를 맡아요.
+  // 친구용 ZIP 에는 원래 기본 모델(남이 만든 것)을 넣지 않아서, 우리 모델이 업데이트로 오기 전까지는 새 유형 모델만 써요.
+  // 합친 모델(lie_all_int8 = 기본 모델 + 새 유형 모델을 파일 하나로, tools/merge_models.py)이 있으면 그걸 먼저 써요.
+  const BASE_ORDER = ['lie_all_int8.onnx', 'lie_n_int8.onnx', 'lie_int8.onnx'];
+  const COMBINED = { 'lie_all_int8.onnx': true }; // 새 유형까지 들어 있는 모델 → 새 유형 모델을 따로 안 돌려요
+  async function lieModelPlan() {
+    const list = await modelList();
+    const want = S.lie.model;
+    let primary = want && list[want] && want !== 'lie_new_int8.onnx' ? want : (BASE_ORDER.find((m) => list[m]) || null);
+    let primaryIsNew = false;
+    if (!primary && list['lie_new_int8.onnx']) { primary = 'lie_new_int8.onnx'; primaryIsNew = true; }
+    const combined = !!COMBINED[primary];
+    const extra = !primaryIsNew && !combined && S.lie.extra && list['lie_new_int8.onnx'] ? 'lie_new_int8.onnx' : null;
+    return { primary, primaryIsNew, combined, extra, list };
+  }
+
+  // 새 거탐 유형 모델 (models/lie_new_int8.onnx) — 기본 모델과 같은 화면을 같이 검사해요
+  const yolo2 = { worker: null, ready: false, error: null, names: [], tok: 0 };
+  async function initYoloExtra() {
+    if (yolo2.worker) { yolo2.worker.terminate(); yolo2.worker = null; }
+    yolo2.ready = false; yolo2.error = null;
+    const tok = ++yolo2.tok;
+    const st = $('lieExtraState');
+    if (location.protocol === 'file:') { st.textContent = ''; return; }
+    if (!S.lie.extra) { st.textContent = '꺼짐'; return; }
+    const plan = await lieModelPlan();
+    if (tok !== yolo2.tok) return;
+    if (plan.primaryIsNew) { st.textContent = '기본 자리에서 쓰는 중 (기본 모델 없음)'; return; }
+    if (plan.combined) { st.textContent = '합친 모델 안에 들어 있어요'; return; }
+    if (!plan.extra) { st.textContent = '없음'; return; }
+    try {
+      const r = await fetch('models/lie_new_int8.json', { cache: 'no-store' });
+      if (r.ok) yolo2.names = (await r.json()).names || [];
+    } catch (e) { /* 이름 없어도 돌아가요 */ }
+    st.textContent = '불러오는 중…';
+    let w;
+    try { w = new Worker('js/yolo-worker.js'); } catch (e) { st.textContent = `오류: ${e && e.message}`; return; }
+    yolo2.worker = w;
+    w.onmessage = (e) => {
+      const m = e.data;
+      if (w !== yolo2.worker) return;
+      if (m.type === 'ready') {
+        yolo2.ready = true;
+        st.textContent = `준비됨${yolo2.names.length ? ` (${yolo2.names.join(', ')})` : ''}`;
+        log('새 거탐 유형 모델 준비', 'ok');
+      } else if (m.type === 'error') {
+        yolo2.error = m.msg; st.textContent = `오류: ${m.msg}`;
+      } else if (m.type === 'result') onLieResult(m, 1);
+    };
+    w.onerror = (e) => { yolo2.error = e.message || '워커 오류'; yolo2.ready = false; st.textContent = `오류: ${yolo2.error}`; };
+    w.postMessage({ type: 'init', model: '../models/lie_new_int8.onnx', threads: 1 });
+  }
+  const lc = document.createElement('canvas');
+  const lctx = lc.getContext('2d', { willReadFrequently: true });
+
+  async function initYolo() {
+    if (yolo.worker) { yolo.worker.terminate(); yolo.worker = null; }
+    yolo.ready = false; yolo.busy = false; yolo.error = null;
+    const tok = yolo.tok = (yolo.tok || 0) + 1;
+    if (location.protocol === 'file:') {
+      $('fileWarn').hidden = false;
+      yolo.error = 'file';
+      $('modelState').textContent = '파일로 열어서 사용할 수 없어요 (start.bat으로 실행)';
+      return;
+    }
+    $('coiWarn').hidden = !!window.crossOriginIsolated;
+    $('modelState').textContent = '불러오는 중…';
+    const plan = await lieModelPlan();
+    if (tok !== yolo.tok) return;
+    yolo.model = plan.primary;
+    yolo.combined = plan.combined;
+    yolo.baseClasses = 6;
+    if (plan.combined) {
+      try {
+        const j = await (await fetch(`models/${plan.primary.replace(/\.onnx$/, '.json')}`, { cache: 'no-store' })).json();
+        if (Number(j.base_classes) > 0) yolo.baseClasses = Number(j.base_classes);
+      } catch (e) { /* 기본값 6 */ }
+      if (tok !== yolo.tok) return;
+    }
+    if (!plan.primary) {
+      yolo.error = 'nomodel';
+      $('modelState').textContent = '거탐 모델 파일이 없어요 (업데이트를 기다리는 중)';
+      return;
+    }
+    let w;
+    try { w = new Worker('js/yolo-worker.js'); } catch (e) {
+      yolo.error = String(e && e.message);
+      $('modelState').textContent = `오류: ${yolo.error}`;
+      return;
+    }
+    yolo.worker = w;
+    w.onmessage = (e) => {
+      const m = e.data;
+      if (w !== yolo.worker) return;
+      if (m.type === 'ready') {
+        yolo.ready = true;
+        const which = plan.combined ? '합친 모델 (기본 + 새 유형)' : plan.primary === 'lie_n_int8.onnx' ? '우리 모델' : plan.primaryIsNew ? '새 유형 모델 (기본 모델 없음)' : '기본 모델';
+        $('modelState').textContent = `준비됨 · ${which} · 스레드 ${m.threads} · ${(m.ms / 1000).toFixed(1)}초`;
+        log(`AI 모델 준비: ${which} (스레드 ${m.threads}${m.coi ? '' : ', 느린 모드'})`, 'ok');
+      } else if (m.type === 'error') {
+        yolo.error = m.msg;
+        $('modelState').textContent = `오류: ${m.msg}`;
+        log(`AI 모델 오류: ${m.msg}`, 'warn');
+      } else if (m.type === 'result') {
+        onLieResult(m);
+      }
+    };
+    w.onerror = (e) => {
+      yolo.error = e.message || '워커 오류';
+      yolo.busy = false;
+      $('modelState').textContent = `오류: ${yolo.error}`;
+    };
+    w.postMessage({ type: 'init', model: `../models/${plan.primary}`, threads: S.lie.threads });
+  }
+
+  // 모델 파일이 있는지 보고 선택지를 켜고 꺼요. 고른 모델이 없으면 있는 모델로 대신 돌려요(설정은 그대로 둬요).
+  // models/models.json: 어떤 모델 파일이 있는지 (학습 도구·업데이트가 모델을 넣으면 여기도 고쳐요)
+  let modelListP = null;
+  function modelList() {
+    if (!modelListP) {
+      modelListP = fetch('models/models.json', { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : {}))
+        .catch(() => ({}))
+        .then((j) => (isPlainObj(j) ? j : {}));
+    }
+    return modelListP;
+  }
+  async function checkLieModels() {
+    const sel = $('selLieModel');
+    if (!sel || location.protocol === 'file:') return;
+    const plan = await lieModelPlan();
+    for (const o of sel.options) {
+      const ok = !!plan.list[o.value];
+      o.disabled = !ok;
+      o.textContent = o.textContent.replace(/ \(없음\)$/, '') + (ok ? '' : ' (없음)');
+    }
+    if (S.lie.model !== plan.primary && plan.primary) {
+      log(`고른 거탐 모델(${S.lie.model})이 없어서 ${plan.primary === 'lie_n_int8.onnx' ? '우리 모델' : plan.primaryIsNew ? '새 유형 모델' : '기본 모델'}로 돌려요`, 'warn');
+    }
+  }
+
+  function runLie() {
+    const r = getRoi(S.lie, '거탐 감시 영역') || { x: 0, y: 0, w: src.w, h: src.h };
+    const scale = Math.min(1, S.lie.size / Math.max(r.w, r.h));
+    const dw = Math.max(1, Math.round(r.w * scale)), dh = Math.max(1, Math.round(r.h * scale));
+    const W = Math.ceil(dw / 32) * 32, H = Math.ceil(dh / 32) * 32;
+    if (lc.width !== W || lc.height !== H) { lc.width = W; lc.height = H; }
+    lctx.fillStyle = 'rgb(114,114,114)';
+    lctx.fillRect(0, 0, W, H);
+    lctx.drawImage(fc, r.x, r.y, r.w, r.h, 0, 0, dw, dh);
+    const data = lctx.getImageData(0, 0, W, H).data.buffer;
+    const both = S.lie.extra && yolo2.ready;
+    yolo.busy = true;
+    yolo.busyAt = Date.now();
+    yolo.seq++;
+    yolo.pending = { seq: yolo.seq, r, scale, W, H, at: Date.now(), need: both ? 2 : 1, res: [] };
+    if (both) {
+      const copy = data.slice(0);
+      yolo2.worker.postMessage({ type: 'run', seq: yolo.seq, w: W, h: H, data: copy, thr: 0.15 }, [copy]);
+    }
+    yolo.worker.postMessage({ type: 'run', seq: yolo.seq, w: W, h: H, data, thr: 0.15 }, [data]);
+  }
+
+  const LIE_TALL = 1.25; // 상자 세로가 가로의 이 배수를 넘으면 거탐 창이 아니라고 봐요
+  // 새 유형(도형·비올레타)은 더 엄격하게: 진짜 창은 0.73~0.93(도형 0.88, 비올레타 0.92~0.93, 비올레타 단계 0.73)인데
+  // 마을 창 오탐은 몬스터 컬렉션 1.22(0.96점!), 가방 1.32~1.98 이었어요.
+  const LIE_TALL_NEW = 1.1;
+  // 너무 납작한 상자도 거탐 창이 아니에요: 진짜는 가장 납작한 게 0.73(비올레타 단계)인데,
+  // 오탐은 몬스터파크 하늘 0.33, 왼쪽 아래 채팅창 0.43 이었어요.
+  const LIE_FLAT = 0.55;
+  // 화면 가장자리에 붙은(또는 밖으로 나간) 상자도 빼요. 거탐 창은 늘 화면 안쪽에 떠요
+  // (가장 가장자리에 가까웠던 진짜는 비올레타 예고 창, 오른쪽에서 27px). 오탐은 하늘(위에 붙음), 채팅창(왼쪽·아래에 붙음),
+  // 오른쪽 끝 퀘스트 도우미 창(오른쪽에서 2~11px).
+  const LIE_EDGE = 12; // 1080 기준 픽셀
+  const LIE_GRACE_MS = 45000; // 화면 공유 시작 뒤 이 시간 동안은 거탐 알림 안 함 (접속 공지 창 오탐)
+  function lieShapeBad(d) {
+    if (d.h > d.w * (d.m === 'new' ? LIE_TALL_NEW : LIE_TALL) || d.h < d.w * LIE_FLAT) return true;
+    if (!src.w || !src.h) return false;
+    const e = LIE_EDGE * src.h / 1080;
+    return d.x <= e || d.y <= e || d.x + d.w >= src.w - e || d.y + d.h >= src.h - e;
+  }
+  // 시험·점검용(읽기만): 마지막 거탐 검사 결과와 거르기 전 상자
+  window.__maLie = () => ({ last: yolo.last, raw: yolo.raw });
+  function onLieResult(m, idx = 0) {
+    const p = yolo.pending;
+    if (!p || p.seq !== m.seq) { if (idx === 0 && (!p || p.need === 1)) yolo.busy = false; return; }
+    p.res[idx] = m;
+    if (p.res.filter(Boolean).length < p.need) return;
+    yolo.busy = false;
+    const ok = p.res.filter((x) => x && !x.err);
+    if (!ok.length) { $('lieStat').textContent = `오류: ${p.res[0] && p.res[0].err}`; return; }
+    const dets = [];
+    let best = 0, ms = 0;
+    p.res.forEach((x, i) => {
+      if (!x || x.err) return;
+      best = Math.max(best, x.best); ms = Math.max(ms, x.ms);
+      for (const d of x.dets) {
+        dets.push({
+          x: p.r.x + (d.cx - d.w / 2) / p.scale,
+          y: p.r.y + (d.cy - d.h / 2) / p.scale,
+          w: d.w / p.scale, h: d.h / p.scale, score: d.score, cls: d.cls,
+          m: i ? 'new' : (yolo.combined && d.cls >= yolo.baseClasses ? 'new' : 'base'),
+        });
+      }
+    });
+    // 거탐 창 모양이 아닌 상자는 빼요 (lieShapeBad: 세로로 긴 창 = 가방·몬스터 컬렉션, 납작한 것 = 하늘·채팅창,
+    // 화면 가장자리에 붙은 것). 실제 거탐 창 상자는 세로/가로 0.73~1.08 이고 늘 화면 안쪽이었어요.
+    const rawDets = dets.map((d) => ({ ...d }));
+    let tall = 0;
+    for (let i = dets.length - 1; i >= 0; i--) if (lieShapeBad(dets[i])) { dets.splice(i, 1); tall++; }
+    if (tall) best = dets.reduce((a, d) => Math.max(a, d.score), 0);
+    let best2 = p.res[1] && !p.res[1].err ? p.res[1].best : null;
+    if (yolo.combined || (tall && best2 != null)) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0); // 합친 모델 안의 새 유형 점수
+    // 오알림으로 기록한 자리와 같은 곳의 낮은 점수는 빼요
+    let skipped = 0;
+    if (lieIgnore.length && src.w && src.h) {
+      const keepAt = Math.min(0.95, S.lie.threshold + 0.3);
+      for (let i = dets.length - 1; i >= 0; i--) {
+        const d = dets[i];
+        if (d.score >= keepAt) continue;
+        const nb = { x: d.x / src.w, y: d.y / src.h, w: d.w / src.w, h: d.h / src.h };
+        if (lieIgnore.some((g) => nIou(g, nb) >= 0.5)) { dets.splice(i, 1); skipped++; }
+      }
+      if (skipped) {
+        best = dets.reduce((a, d) => Math.max(a, d.score), 0);
+        if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
+      }
+    }
+    yolo.last = { best, ms, dets, skipped, tall, at: Date.now() };
+    yolo.raw = rawDets; // 시험용: 거르기 전 상자 (window.__maLie 로 읽음)
+    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}`;
+    if (src.mode === 'none') return;
+
+    const thr = S.lie.threshold;
+    if (best >= thr) yolo.hits++; else yolo.hits = 0;
+    // 화면 공유를 막 시작했을 때(게임 접속·캐릭터 들어가기 직후)는 거탐 알림을 잠깐 쉬어요.
+    // 접속하면 뜨는 공지·이벤트 안내 창을 새 유형이 0.92 로 잘못 본 적이 있어요(공유 시작 19초 뒤).
+    // 거탐은 사냥을 해야 뜨는 거라 접속 직후엔 안 떠요. 그 사이 높은 점수 화면은 lie_uncertain 으로 저장돼요.
+    const inGrace = src.mode === 'share' && src.startedAt && Date.now() - src.startedAt < LIE_GRACE_MS;
+    if (inGrace && !yolo.active && best >= thr && !yolo.graceLogged) { yolo.graceLogged = true; log('화면 공유를 막 시작해서 거탐 알림은 잠깐 쉬어요 (접속 공지 창 같은 오탐 막기)'); }
+    if (!inGrace) yolo.graceLogged = false;
+    if (!inGrace && !yolo.active && (yolo.hits >= S.lie.confirm || best >= Math.min(0.95, thr + 0.3))) {
+      yolo.active = true;
+      yolo.low = 0;
+      const boxes = dets.filter((d) => d.score >= thr);
+      // 알림이 간 뒤에도 거탐 창이 떠 있는 동안 3초마다 최대 5장 더 저장해요 (모양·각도가 프레임마다 달라서 학습에 좋아요).
+      // 알림의 맞아요/오알림을 누르면 이 사진들도 같이 정답이 붙어요.
+      yolo.burst = { list: [], next: Date.now() + 3000, until: Date.now() + 25000 };
+      const sample = () => saveSample('frame', 'lie_detected', frameBlob(), { best, boxes, w: src.w, h: src.h, roi: S.lie.roi ? p.r : null });
+      if (fireAlert('lie', 'lie', `거짓말 탐지기가 떴어요! (${best.toFixed(2)})`, { feedback: 'lie', sample, boxes, fw: src.w, fh: src.h, burst: yolo.burst })) saveShotFile('lie', boxes);
+    } else if (yolo.active) {
+      const bu = yolo.burst, nowB = Date.now();
+      if (bu && src.mode === 'share' && bu.list.length < 5 && nowB >= bu.next && nowB < bu.until) {
+        bu.next = nowB + 3000;
+        const bx = dets.slice(0, 3);
+        bu.list.push({ p: saveSample('frame', 'lie_detected', frameBlob(), { best, boxes: bx, w: src.w, h: src.h, burst: true }), boxes: bx.length });
+      }
+      if (best < thr * 0.6) { if (++yolo.low >= 3) { yolo.active = false; yolo.hits = 0; yolo.low = 0; yolo.burst = null; log('거짓말 탐지기 창이 사라졌어요'); } } else yolo.low = 0;
+    }
+    // 애매한 화면 저장: 점수가 0.15 넘었는데 알림은 안 간 화면. 한 번 높게 튄 화면(기준 이상)은 오알림 학습에 특히 좋아서 20초 간격, 나머지는 2분 간격.
+    if (S.collect.auto && src.mode === 'share' && !yolo.active && best >= 0.15) {
+      const gap = best >= thr ? 20000 : 120000;
+      if (Date.now() - yolo.lastUncertain >= gap) {
+        yolo.lastUncertain = Date.now();
+        saveSample('frame', 'lie_uncertain', frameBlob(), { best, boxes: dets.slice(0, 3), w: src.w, h: src.h });
+      }
+    }
+  }
+
+  // ───────────────────────── 이미지 감지 (템플릿) ─────────────────────────
+  const match = { worker: null, busy: false, seq: 0, idx: 0, cur: null, err: null };
+  const tplState = new Map(); // id → {hits, miss, active, armed, score, box, lastRun, ms}
+  const tplImgs = new Map(); // id → HTMLImageElement
+  const tplCache = new Map(); // id → {key, data, tw, th}
+  const rc = document.createElement('canvas');
+  const rctx = rc.getContext('2d', { willReadFrequently: true });
+  const tc = document.createElement('canvas');
+  const tctx = tc.getContext('2d', { willReadFrequently: true });
+
+  function initMatch() {
+    try { match.worker = new Worker('js/match-worker.js'); } catch (e) { match.err = '이미지 감지는 start.bat으로 실행해야 동작해요'; return; }
+    match.worker.onmessage = (e) => onMatchResult(e.data);
+    match.worker.onerror = () => { match.busy = false; };
+  }
+  function tplSt(id) {
+    let s = tplState.get(id);
+    if (!s) { s = { hits: 0, miss: 0, active: false, armed: false, score: 0, box: null, lastRun: 0, ms: 0 }; tplState.set(id, s); }
+    return s;
+  }
+  function tplImg(t) {
+    let im = tplImgs.get(t.id);
+    if (!im) { im = new Image(); im.src = t.dataUrl; tplImgs.set(t.id, im); }
+    return im.complete && im.naturalWidth ? im : null;
+  }
+
+  function runNextTemplate(now) {
+    if (!match.worker || match.busy || !templates.length) return;
+    const n = templates.length;
+    for (let k = 0; k < n; k++) {
+      const t = templates[(match.idx + k) % n];
+      if (!t.enabled) continue;
+      const st = tplSt(t.id);
+      if (now - st.lastRun < (t.interval || 1) * 1000) continue;
+      const im = tplImg(t);
+      if (!im) continue;
+      match.idx = (match.idx + k + 1) % n;
+      st.lastRun = now;
+      const ref = t.ref || { w: src.w, h: src.h };
+      const f = src.w / ref.w;
+      const r = getRoi(t, `이미지 감지 "${t.name}" 영역`) || { x: 0, y: 0, w: src.w, h: src.h };
+      const s = clamp(Math.sqrt(1200 / (t.w * f * t.h * f)), 0.1, 1);
+      const tw = Math.max(2, Math.round(t.w * f * s)), th = Math.max(2, Math.round(t.h * f * s));
+      const rw = Math.max(1, Math.round(r.w * s)), rh = Math.max(1, Math.round(r.h * s));
+      if (tw > rw || th > rh) { st.score = 0; continue; }
+      const key = `${tw}x${th}`;
+      let tcache = tplCache.get(t.id);
+      if (!tcache || tcache.key !== key) {
+        tc.width = tw; tc.height = th;
+        tctx.imageSmoothingEnabled = true;
+        tctx.clearRect(0, 0, tw, th);
+        tctx.drawImage(im, 0, 0, tw, th);
+        tcache = { key, data: tctx.getImageData(0, 0, tw, th).data };
+        tplCache.set(t.id, tcache);
+      }
+      if (rc.width !== rw || rc.height !== rh) { rc.width = rw; rc.height = rh; }
+      rctx.imageSmoothingEnabled = true;
+      rctx.drawImage(fc, r.x, r.y, r.w, r.h, 0, 0, rw, rh);
+      const roiBuf = rctx.getImageData(0, 0, rw, rh).data.buffer;
+      match.busy = true;
+      match.busyAt = Date.now();
+      match.seq++;
+      match.cur = { id: t.id, seq: match.seq, r, s, tw, th, f };
+      match.worker.postMessage({ type: 'match', id: t.id, seq: match.seq, roi: roiBuf, rw, rh, tpl: tcache.data, tw, th }, [roiBuf]);
+      return;
+    }
+  }
+
+  function onMatchResult(m) {
+    match.busy = false;
+    const c = match.cur;
+    if (!c || c.seq !== m.seq) return;
+    const t = templates.find((x) => x.id === m.id);
+    if (!t || src.mode === 'none') return;
+    const st = tplSt(t.id);
+    st.score = m.score; st.ms = m.ms;
+    st.box = { x: c.r.x + m.x / c.s, y: c.r.y + m.y / c.s, w: t.w * c.f, h: t.h * c.f };
+    const seen = m.score >= t.threshold;
+    if (t.mode === 'disappear') {
+      if (seen) { st.armed = true; st.miss = 0; }
+      else if (st.armed) {
+        st.miss++;
+        if (st.miss >= t.confirm) {
+          st.armed = false; st.miss = 0;
+          fireAlert('tpl', `tpl:${t.id}`, `${t.name} 사라졌어요`, { speak: `${t.name} 사라졌어요` });
+        }
+      }
+    } else {
+      if (seen) { st.hits++; st.miss = 0; } else { st.miss++; st.hits = 0; }
+      if (st.hits >= t.confirm && !st.active) {
+        st.active = true;
+        fireAlert('tpl', `tpl:${t.id}`, `${t.name} 나타났어요`, { speak: t.name, boxes: [st.box] });
+      }
+      if (st.active && st.miss >= 3) st.active = false;
+    }
+    const el = document.getElementById(`tplScore-${t.id}`);
+    if (el) el.textContent = `${m.score.toFixed(2)} · ${m.ms}ms${t.mode === 'disappear' ? (st.armed ? ' · 준비됨' : ' · 대기') : st.active ? ' · 감지!' : ''}`;
+  }
+
+  function addTemplateFromRect(r) {
+    const c = document.createElement('canvas');
+    c.width = r.w; c.height = r.h;
+    c.getContext('2d').drawImage(fc, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+    const t = {
+      id: `p${Date.now()}`, name: `이미지 ${templates.length + 1}`, enabled: true, mode: 'appear',
+      threshold: 0.8, interval: 1, confirm: 2, roi: null, ref: { w: src.w, h: src.h },
+      dataUrl: c.toDataURL('image/png'), w: r.w, h: r.h,
+    };
+    templates.push(t);
+    saveTemplates();
+    renderTemplates();
+    const d = document.querySelector('#tplList');
+    if (d && d.closest('details')) d.closest('details').open = true;
+    log(`이미지 감지 등록: ${t.name} (${r.w}×${r.h})`, 'ok');
+  }
+
+  function renderTemplates() {
+    const box = $('tplList');
+    box.innerHTML = '';
+    if (match.err) { const h = document.createElement('div'); h.className = 'hint'; h.textContent = match.err; box.appendChild(h); }
+    if (!templates.length) {
+      const h = document.createElement('div');
+      h.className = 'hint';
+      h.textContent = '등록한 이미지가 없어요.';
+      box.appendChild(h);
+      return;
+    }
+    for (const t of templates) {
+      const card = document.createElement('div');
+      card.className = 'card tpl';
+      card.innerHTML = `
+        <img alt="">
+        <div style="display:grid;gap:6px">
+          <div class="row"><input type="checkbox" data-k="enabled" title="켜기"><input type="text" data-k="name" class="grow"><button class="small danger" data-act="del">삭제</button></div>
+          <div class="row"><select data-k="mode"><option value="appear">나타나면</option><option value="disappear">사라지면</option></select>
+            기준 <input type="number" min="0.3" max="0.99" step="0.01" data-k="threshold" style="width:64px"></div>
+          <div class="row">간격 <input type="number" min="0.5" max="60" step="0.5" data-k="interval" style="width:56px">초 · 연속 <input type="number" min="1" max="10" step="1" data-k="confirm" style="width:50px">번</div>
+          <div class="row"><span class="stat" data-roi></span><button class="small" data-act="roi">영역 지정</button><button class="small" data-act="roiclear">전체 화면</button></div>
+          <div class="row"><span class="lbl">현재 점수</span><span class="stat" id="tplScore-${t.id}">-</span></div>
+        </div>`;
+      card.querySelector('img').src = t.dataUrl;
+      card.querySelector('img').title = `${t.w}×${t.h}`;
+      for (const inp of card.querySelectorAll('[data-k]')) {
+        const k = inp.dataset.k;
+        if (inp.type === 'checkbox') inp.checked = !!t[k]; else inp.value = t[k];
+        inp.addEventListener('change', () => {
+          let v = inp.type === 'checkbox' ? inp.checked : inp.value;
+          if (inp.type === 'number') { v = Number(v); if (!Number.isFinite(v)) return; }
+          t[k] = v;
+          const st = tplSt(t.id);
+          st.hits = 0; st.miss = 0; st.active = false; st.armed = false;
+          saveTemplates();
+        });
+      }
+      card.querySelector('[data-roi]').textContent = t.roi ? `영역 ${Math.round(t.roi.w)}×${Math.round(t.roi.h)}` : '영역: 전체 화면';
+      card.querySelector('[data-act=del]').onclick = () => {
+        if (!confirm(`"${t.name}"을(를) 지울까요?`)) return;
+        templates = templates.filter((x) => x.id !== t.id);
+        tplState.delete(t.id); tplImgs.delete(t.id); tplCache.delete(t.id);
+        saveTemplates(); renderTemplates();
+      };
+      card.querySelector('[data-act=roi]').onclick = () => setMode(`roi-tpl:${t.id}`);
+      card.querySelector('[data-act=roiclear]').onclick = () => { t.roi = null; saveTemplates(); renderTemplates(); };
+      box.appendChild(card);
+    }
+  }
+
+  // ───────────────────────── 글자 읽기 공통 ─────────────────────────
+  function readRoiImg(o, label) {
+    const r = getRoi(o, label);
+    if (!r) return null;
+    try { return { r, img: fctx.getImageData(r.x, r.y, r.w, r.h) }; } catch (e) { return null; }
+  }
+  const INK = { janus: 'yellow', exp: 'white' };
+  const NEED = { janus: '0123456789', exp: '0123456789.%' };
+
+  // 숫자 모양 학습 카드: 지금 화면을 찍고, 보이는 글자를 입력하면 그 모양을 기억해요.
+  const trainers = {};
+  function makeTrainer(boxId, key, cfgObj, label, example) {
+    const box = $(boxId);
+    box.innerHTML = `<div class="card"><h4>숫자 모양 학습</h4>
+      <div class="hint">글자가 보일 때 <b>지금 화면 찍기</b> → 찍힌 그림에 보이는 글자를 그대로 입력 → <b>학습</b>. 모든 숫자가 한 번씩 나올 때까지 몇 번 반복해 주세요.</div>
+      <canvas data-c style="image-rendering:pixelated;background:#000;max-width:100%;border:1px solid var(--line);border-radius:6px" width="200" height="40"></canvas>
+      <div class="row"><button class="small" data-a="snap">지금 화면 찍기</button><input type="text" class="grow" placeholder="예: ${example}"><button class="small primary" data-a="learn">학습</button></div>
+      <div class="row"><span class="stat" data-s></span></div>
+      <div class="row"><span class="stat" data-k></span><button class="small danger" data-a="clear">학습 초기화</button></div></div>`;
+    const t = { snap: null, canvas: box.querySelector('[data-c]'), input: box.querySelector('input'), stat: box.querySelector('[data-s]'), known: box.querySelector('[data-k]') };
+    const draw = (img, boxes) => {
+      const c = t.canvas, z = clamp(Math.floor(320 / img.width), 1, 10);
+      c.width = img.width * z; c.height = img.height * z;
+      const tmp = document.createElement('canvas');
+      tmp.width = img.width; tmp.height = img.height;
+      tmp.getContext('2d').putImageData(img, 0, 0);
+      const x = c.getContext('2d');
+      x.imageSmoothingEnabled = false;
+      x.drawImage(tmp, 0, 0, c.width, c.height);
+      x.strokeStyle = '#22e0e0'; x.lineWidth = 1;
+      for (const b of boxes || []) x.strokeRect(b.x0 * z + 0.5, b.y0 * z + 0.5, (b.x1 - b.x0 + 1) * z - 1, (b.y1 - b.y0 + 1) * z - 1);
+    };
+    const updKnown = () => {
+      const k = GlyphOCR.known(glyphs[key]);
+      const miss = [...NEED[key]].filter((ch) => !k.includes(ch));
+      t.known.textContent = k.length ? `배운 글자: ${k.join(' ')}${miss.length ? ` · 아직 모름: ${miss.join(' ')}` : ' · 다 배웠어요'}` : '아직 배운 글자가 없어요';
+    };
+    box.querySelector('[data-a=snap]').onclick = () => {
+      const g = readRoiImg(cfgObj(), label);
+      if (!g) { t.stat.textContent = '먼저 화면을 열고 읽을 영역을 지정해 주세요'; return; }
+      t.snap = g.img;
+      const a = GlyphOCR.analyze(g.img, INK[key]);
+      draw(g.img, a.boxes);
+      const r = GlyphOCR.read(glyphs[key], g.img, INK[key]);
+      t.stat.textContent = `글자 조각 ${a.boxes.length}개${r.text ? ` · 지금 읽으면 "${r.text}"` : ''}`;
+      t.input.focus();
+    };
+    box.querySelector('[data-a=learn]').onclick = () => {
+      if (!t.snap) { t.stat.textContent = '먼저 지금 화면 찍기를 눌러 주세요'; return; }
+      const res = GlyphOCR.learn(glyphs[key], t.snap, INK[key], t.input.value);
+      t.stat.textContent = res.msg;
+      if (res.ok) { saveGlyphs(); t.input.value = ''; log(`${label}: ${res.msg}`, 'ok'); }
+      updKnown();
+    };
+    box.querySelector('[data-a=clear]').onclick = () => {
+      if (!confirm('배운 글자 모양을 모두 지울까요?')) return;
+      glyphs[key] = { glyphs: {} };
+      saveGlyphs(); updKnown();
+    };
+    t.updKnown = updKnown;
+    updKnown();
+    trainers[key] = t;
+  }
+
+  // ───────────────────────── 솔 야누스 ─────────────────────────
+  // 예전 PowerShell 알리미와 같은 방식: 남은 시간을 읽어 끝나는 시각을 추정하고, 새로 설치된 건 두 번 맞아야 인정해요.
+  const jn = { last: 0, endAt: null, pending: null, ends: [], alerted: false, text: '', sec: null, unknown: 0 };
+  function toSeconds(t) {
+    const s = String(t).replace(/\s/g, '').replace(/[;.]/g, ':');
+    let m;
+    if ((m = s.match(/^(\d{1,2}):(\d{2})$/)) && +m[2] < 60) return +m[1] * 60 + +m[2];
+    if ((m = s.match(/^(\d)(\d{2})$/)) && +m[2] < 60) return +m[1] * 60 + +m[2];
+    if (/^\d{1,2}$/.test(s)) return +s;
+    return null;
+  }
+  function checkJanus(now) {
+    const g = readRoiImg(S.janus, '야누스 영역');
+    if (!g) return;
+    const res = GlyphOCR.read(glyphs.janus, g.img, 'yellow');
+    jn.text = res.text; jn.unknown = res.unknown;
+    const sec = res.unknown ? null : toSeconds(res.text);
+    jn.sec = sec;
+    const t = now / 1000;
+    if (sec != null && sec > 0 && sec <= 600) {
+      const est = t + sec;
+      if (jn.endAt == null || est > jn.endAt + 5) {
+        if (jn.pending != null && Math.abs(est - jn.pending) <= 2) {
+          jn.ends = [jn.pending, est]; jn.endAt = est; jn.pending = null; jn.alerted = false;
+          log(`솔 야누스 확인 (남은 시간 ${fmtRemain(sec * 1000)})`);
+        } else jn.pending = est;
+      } else if (Math.abs(est - jn.endAt) <= 4) {
+        jn.ends.push(est);
+        while (jn.ends.length > 15) jn.ends.shift();
+        const so = [...jn.ends].sort((a, b) => a - b);
+        jn.endAt = so[Math.floor(so.length / 2)];
+      }
+    }
+  }
+  function tickJanus(now) {
+    if (S.janus.enabled && jn.endAt != null) {
+      const left = jn.endAt - now / 1000;
+      if (!jn.alerted && left <= S.janus.lead && left > -3) {
+        jn.alerted = true;
+        fireAlert('janus', 'janus', `솔 야누스가 곧 꺼져요 (${Math.max(0, Math.round(left))}초)`, { force: true });
+      }
+      if (left <= -10) { jn.endAt = null; jn.ends = []; }
+    }
+    const el = $('janusStat');
+    if (!S.janus.enabled) el.textContent = '꺼짐';
+    else if (!S.janus.roi) el.textContent = '영역을 지정해 주세요';
+    else if (!GlyphOCR.known(glyphs.janus).length) el.textContent = '숫자 모양을 먼저 학습시켜 주세요';
+    else {
+      const read = jn.text ? `읽음 "${jn.text}"${jn.unknown ? ` (모르는 글자 ${jn.unknown}개)` : ''}` : '숫자 안 보임';
+      el.textContent = jn.endAt != null ? `${read} · 끝까지 ${fmtRemain((jn.endAt - now / 1000) * 1000)}` : read;
+    }
+  }
+
+  // ───────────────────────── 경험치 기록 ─────────────────────────
+  const xp = { last: 0, lastRaw: null, prev: null, level: 0, drop: 0, series: [], fail: 0, text: '', lastLog: 0, pct: null };
+  function resetExp() {
+    Object.assign(xp, { lastRaw: null, prev: null, level: 0, drop: 0, series: [], fail: 0, text: '', lastLog: 0, pct: null });
+    updExp(Date.now());
+  }
+  // 막대 길이: 세로 가운데 줄들의 열별 중앙값 색을 [채운 부분 | 빈 부분] 두 덩어리로 가장 잘 나누는 위치
+  function readExpBar(img) {
+    const { width: w, height: h, data: d } = img;
+    if (w < 20) return null;
+    const y0 = Math.floor(h * 0.2), y1 = Math.max(y0 + 1, Math.ceil(h * 0.8));
+    const cols = new Float64Array(w * 3);
+    const tmp = [[], [], []];
+    for (let x = 0; x < w; x++) {
+      tmp[0].length = tmp[1].length = tmp[2].length = 0;
+      for (let y = y0; y < y1; y++) { const j = (y * w + x) * 4; tmp[0].push(d[j]); tmp[1].push(d[j + 1]); tmp[2].push(d[j + 2]); }
+      for (let c = 0; c < 3; c++) { const a = tmp[c].sort((p, q) => p - q); cols[x * 3 + c] = a[a.length >> 1]; }
+    }
+    const S1 = new Float64Array((w + 1) * 3), S2 = new Float64Array(w + 1);
+    for (let x = 0; x < w; x++) {
+      let sq = 0;
+      for (let c = 0; c < 3; c++) { const v = cols[x * 3 + c]; S1[(x + 1) * 3 + c] = S1[x * 3 + c] + v; sq += v * v; }
+      S2[x + 1] = S2[x] + sq;
+    }
+    const sse = (a, b) => { // [a, b)
+      const n = b - a;
+      if (n <= 0) return 0;
+      let s = S2[b] - S2[a];
+      for (let c = 0; c < 3; c++) { const m = S1[b * 3 + c] - S1[a * 3 + c]; s -= (m * m) / n; }
+      return s;
+    };
+    const all = sse(0, w);
+    let best = Infinity, bk = 0;
+    for (let k = 1; k < w; k++) { const v = sse(0, k) + sse(k, w); if (v < best) { best = v; bk = k; } }
+    const conf = all > 1e-6 ? 1 - best / all : 0;
+    if (conf < 0.6) return null;
+    return { pct: (bk / w) * 100, conf };
+  }
+  function parseExpText(t) {
+    const m = t.match(/(\d{1,2}\.\d+)%/) || t.match(/(\d{1,2}\.\d+)/) || t.match(/(\d{1,2})%/);
+    if (!m) return null;
+    const v = parseFloat(m[1]);
+    return v >= 0 && v < 100 ? v : null;
+  }
+  function checkExp(now) {
+    const g = readRoiImg(S.exp, '경험치 영역');
+    if (!g) return;
+    let pct = null;
+    if (S.exp.mode === 'text') {
+      const r = GlyphOCR.read(glyphs.exp, g.img, 'white');
+      xp.text = r.text;
+      pct = r.unknown ? null : parseExpText(r.text);
+    } else {
+      const b = readExpBar(g.img);
+      xp.text = b ? `막대 ${b.pct.toFixed(2)}%` : '막대를 못 읽음';
+      pct = b && b.pct;
+    }
+    if (pct == null) { xp.fail++; updExp(now); return; }
+    // 두 번 연속 비슷하게 읽혀야 인정 (잘못 읽은 값 걸러내기)
+    const ok = xp.lastRaw != null && Math.abs(pct - xp.lastRaw) <= 1.0;
+    xp.lastRaw = pct;
+    if (!ok) { updExp(now); return; }
+    xp.fail = 0;
+    if (xp.prev != null) {
+      const d = pct - xp.prev;
+      if (d < -50) { xp.level += 100; log('레벨 업!', 'ok'); }
+      else if (d < -0.3) { if (++xp.drop < 3) { updExp(now); return; } } // 3번 이어지면 인정 (사망 등)
+    }
+    xp.drop = 0; xp.prev = pct; xp.pct = pct;
+    xp.series.push([now, pct + xp.level]);
+    while (xp.series.length && now - xp.series[0][0] > 12 * 3600000) xp.series.shift();
+    if (xp.series.length > 1 && now - xp.lastLog >= 600000 && now - xp.series[0][0] >= 600000) {
+      xp.lastLog = now;
+      const st = expStats(now);
+      log(`경험치 기록: ${fmtDur(st.elapsed)} 동안 +${st.gained.toFixed(3)}% (시간당 ${st.rate.toFixed(2)}%)`, 'ok');
+    }
+    updExp(now);
+  }
+  const fmtDur = (ms) => {
+    const s = Math.max(0, Math.round(ms / 1000)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+    return h ? `${h}시간 ${m}분` : `${m}분 ${s % 60}초`;
+  };
+  function expStats(now) {
+    const sr = xp.series;
+    if (sr.length < 2) return null;
+    const [t0, v0] = sr[0], [t1, v1] = sr[sr.length - 1];
+    const elapsed = t1 - t0, gained = v1 - v0;
+    const rate = elapsed > 0 ? (gained / elapsed) * 3600000 : 0;
+    let recent = null;
+    const from = sr.find(([t]) => t >= now - 600000);
+    if (from && t1 - from[0] >= 120000) recent = ((v1 - from[1]) / (t1 - from[0])) * 3600000;
+    return { elapsed, gained, rate, recent };
+  }
+  function updExp(now) {
+    const tb = $('expTable');
+    if (!tb) return;
+    const rows = [];
+    if (!S.exp.enabled) rows.push(['상태', '꺼짐']);
+    else if (!S.exp.roi) rows.push(['상태', '영역을 지정해 주세요']);
+    else if (S.exp.mode === 'text' && !GlyphOCR.known(glyphs.exp).length) rows.push(['상태', '숫자 모양을 먼저 학습시켜 주세요']);
+    else {
+      rows.push(['지금 읽은 값', xp.text || '-']);
+      if (xp.fail >= 3) rows.push(['상태', `${xp.fail}번 연속 못 읽음`]);
+      if (xp.pct != null) rows.push(['현재', `${xp.pct.toFixed(S.exp.mode === 'text' ? 3 : 2)}%`]);
+      const st = expStats(now);
+      if (st) {
+        rows.push(['기록 시간', fmtDur(st.elapsed)]);
+        rows.push(['얻은 경험치', `+${st.gained.toFixed(3)}%`]);
+        if (st.elapsed >= 60000) {
+          rows.push(['시간당', `${st.rate.toFixed(2)}%`]);
+          if (st.recent != null) rows.push(['최근 10분 기준 시간당', `${st.recent.toFixed(2)}%`]);
+          const r = st.recent != null && st.recent > 0 ? st.recent : st.rate;
+          if (r > 0 && xp.pct != null) rows.push(['레벨 업까지', `약 ${fmtDur(((100 - xp.pct) / r) * 3600000)}`]);
+        }
+      } else rows.push(['기록', '두 번 이상 읽으면 계산을 시작해요']);
+    }
+    const esc = (v) => String(v).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+    tb.innerHTML = rows.map(([k, v]) => `<tr><td>${k}</td><td>${esc(v)}</td></tr>`).join('');
+  }
+
+  // ───────────────────────── 타이머 ─────────────────────────
+  const timerWarned = new Set();
+  const timerEls = new Map();
+  const fmtRemain = (ms) => {
+    const s = Math.max(0, Math.ceil(ms / 1000));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
+    return h ? `${h}:${pad2(m)}:${pad2(ss)}` : `${pad2(m)}:${pad2(ss)}`;
+  };
+  function startTimer(t) {
+    timerRun[t.id] = Date.now() + t.minutes * 60000;
+    timerWarned.delete(t.id);
+    saveTimerRun();
+    log(`타이머 시작: ${t.name} (${t.minutes}분)`);
+  }
+  function stopTimer(t) { delete timerRun[t.id]; timerWarned.delete(t.id); saveTimerRun(); }
+
+  function tickTimers(now) {
+    let changed = false;
+    for (const t of S.timers) {
+      const end = timerRun[t.id];
+      if (!end) continue;
+      const remain = end - now;
+      if (t.warn && t.minutes > 1 && remain <= 60000 && remain > 0 && !timerWarned.has(t.id)) {
+        timerWarned.add(t.id);
+        speak(`${t.name} 1분 남았어요`);
+        log(`${t.name} 1분 남았어요`);
+      }
+      if (remain <= 0) {
+        fireAlert('timer', `timer:${t.id}`, `${t.name} 끝났어요`, { force: true, speak: `${t.name} 끝났어요` });
+        if (t.repeat) { timerRun[t.id] = now + t.minutes * 60000; timerWarned.delete(t.id); } else delete timerRun[t.id];
+        changed = true;
+      }
+    }
+    if (changed) saveTimerRun();
+    for (const t of S.timers) {
+      const el = timerEls.get(t.id);
+      if (!el) continue;
+      const end = timerRun[t.id];
+      el.remain.textContent = end ? fmtRemain(end - now) : fmtRemain(t.minutes * 60000);
+      el.remain.style.color = end ? '' : 'var(--muted)';
+      el.toggle.textContent = end ? '정지' : '시작';
+    }
+  }
+
+  function renderTimers() {
+    const box = $('timerList');
+    box.innerHTML = '';
+    timerEls.clear();
+    for (const t of S.timers) {
+      const card = document.createElement('div');
+      card.className = 'card timer';
+      card.innerHTML = `
+        <div class="row"><input type="text" data-k="name" class="grow"><span class="remain"></span></div>
+        <div class="row"><input type="number" min="0.5" max="600" step="0.5" data-k="minutes" style="width:64px">분
+          <label><input type="checkbox" data-k="repeat"> 반복</label>
+          <label><input type="checkbox" data-k="warn"> 1분 전 알림</label></div>
+        <div class="row"><button class="small primary" data-act="toggle">시작</button><button class="small" data-act="reset">초기화</button><button class="small danger" data-act="del">삭제</button></div>`;
+      for (const inp of card.querySelectorAll('[data-k]')) {
+        const k = inp.dataset.k;
+        if (inp.type === 'checkbox') inp.checked = !!t[k]; else inp.value = t[k];
+        inp.addEventListener('change', () => {
+          let v = inp.type === 'checkbox' ? inp.checked : inp.value;
+          if (inp.type === 'number') { v = Number(v); if (!Number.isFinite(v) || v <= 0) return; }
+          t[k] = v;
+          saveSettings();
+        });
+      }
+      const toggle = card.querySelector('[data-act=toggle]');
+      toggle.onclick = () => { ensureAudio(); if (timerRun[t.id]) stopTimer(t); else startTimer(t); tickTimers(Date.now()); };
+      card.querySelector('[data-act=reset]').onclick = () => { if (timerRun[t.id]) startTimer(t); tickTimers(Date.now()); };
+      card.querySelector('[data-act=del]').onclick = () => {
+        if (!confirm(`타이머 "${t.name}"을(를) 지울까요?`)) return;
+        S.timers = S.timers.filter((x) => x.id !== t.id);
+        stopTimer(t); saveSettings(); renderTimers();
+      };
+      timerEls.set(t.id, { remain: card.querySelector('.remain'), toggle });
+      box.appendChild(card);
+    }
+    tickTimers(Date.now());
+  }
+
+  // ───────────────────────── 알림 ─────────────────────────
+  const KINDS = {
+    lie: { name: '거짓말 탐지기', sound: 'siren', speak: '거짓말 탐지기가 떴어요', prio: 3, every: 1600 },
+    rune: { name: '룬', sound: 'chime', speak: '룬이 생겼어요', prio: 2, every: 2500 },
+    user: { name: '다른 유저', sound: 'beep2', speak: '다른 유저가 들어왔어요', prio: 2, every: 2500 },
+    tpl: { name: '이미지 감지', sound: 'beep3', speak: null, prio: 2, every: 2500 },
+    janus: { name: '솔 야누스', sound: 'bell', speak: '솔 야누스가 곧 꺼져요', prio: 2, every: 2500 },
+    timer: { name: '타이머', sound: 'soft', speak: null, prio: 1, every: 0 },
+    system: { name: '끊김·멈춤', sound: 'beep3', speak: null, prio: 2, every: 2500 },
+  };
+  let cur = null;
+  const lastFired = new Map();
+  const openNotifs = new Set();
+  const baseTitle = document.title;
+
+  let actx = null;
+  function ensureAudio() {
+    try {
+      if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === 'suspended') actx.resume();
+    } catch (e) { /* 무시 */ }
+  }
+  function tone(type, freq, t0, dur, vol) {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type;
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0, t0);
+    g.gain.linearRampToValueAtTime(vol, t0 + 0.01);
+    g.gain.setValueAtTime(vol, Math.max(t0 + 0.011, t0 + dur - 0.03));
+    g.gain.linearRampToValueAtTime(0, t0 + dur);
+    o.connect(g).connect(actx.destination);
+    o.start(t0);
+    o.stop(t0 + dur + 0.02);
+  }
+  const SOUNDS = {
+    siren: (t, v) => { for (let i = 0; i < 6; i++) tone('square', i % 2 ? 660 : 880, t + i * 0.22, 0.2, v * 0.3); },
+    chime: (t, v) => { [1046, 1318, 1568].forEach((f, i) => tone('sine', f, t + i * 0.16, 0.3, v * 0.8)); },
+    beep2: (t, v) => { tone('triangle', 740, t, 0.15, v); tone('triangle', 740, t + 0.25, 0.15, v); },
+    beep3: (t, v) => { for (let i = 0; i < 3; i++) tone('square', 988, t + i * 0.18, 0.1, v * 0.3); },
+    bell: (t, v) => { tone('sine', 880, t, 0.18, v * 0.8); tone('sine', 1175, t + 0.2, 0.3, v * 0.8); tone('sine', 880, t + 0.6, 0.18, v * 0.8); tone('sine', 1175, t + 0.8, 0.3, v * 0.8); },
+    soft: (t, v) => { tone('sine', 660, t, 0.25, v * 0.8); tone('sine', 880, t + 0.25, 0.35, v * 0.8); },
+  };
+  // 예전 PowerShell 알리미 효과음 (New-BeepWav 와 같은 공식: 사인파 + 2배음, 종처럼 줄어듦)
+  // 음 하나 = [시작Hz, 끝Hz, 길이ms, 뒤쉼ms]. 끝의 쉼까지가 한 번 울리는 길이예요.
+  const MINE_NOTES = {
+    lieMine: [[1318.5, 1318.5, 170, 60], [1318.5, 1318.5, 170, 60], [1318.5, 1318.5, 170, 60], [1760, 1760, 320, 240]], // 띵띵띵-띵
+    runeMine: [[1046.5, 1046.5, 180, 30], [1568, 1568, 320, 470]], // 띵-동
+  };
+  const mineBufs = {};
+  function mineBuffer(name) {
+    if (mineBufs[name]) return mineBufs[name];
+    const rate = actx.sampleRate, notes = MINE_NOTES[name], ramp = (220 * rate) / 44100;
+    let total = 0;
+    for (const n of notes) total += Math.floor((rate * n[2]) / 1000) + Math.floor((rate * n[3]) / 1000);
+    const buf = actx.createBuffer(1, total, rate);
+    const d = buf.getChannelData(0);
+    let o = 0;
+    for (const n of notes) {
+      const count = Math.floor((rate * n[2]) / 1000);
+      let ph = 0;
+      for (let i = 0; i < count; i++) {
+        ph += (2 * Math.PI * (n[0] + ((n[1] - n[0]) * i) / count)) / rate;
+        const w = Math.sin(ph) * 0.85 + Math.sin(2 * ph) * 0.15;
+        const env = Math.min(1, i / ramp) * Math.min(1, (count - i) / ramp) * Math.exp((-2.5 * i) / count);
+        d[o++] = 0.9 * w * env;
+      }
+      o += Math.floor((rate * n[3]) / 1000);
+    }
+    mineBufs[name] = buf;
+    return buf;
+  }
+  function playBuffer(name, t, v) {
+    const src = actx.createBufferSource(), g = actx.createGain();
+    src.buffer = mineBuffer(name);
+    g.gain.value = v;
+    src.connect(g).connect(actx.destination);
+    src.start(t);
+  }
+  SOUNDS.lieMine = (t, v) => playBuffer('lieMine', t, v);
+  SOUNDS.runeMine = (t, v) => playBuffer('runeMine', t, v);
+  // 내 소리 파일 (거탐·룬). 브라우저에만 저장돼요 (ma.sounds)
+  let mySounds = store.get('ma.sounds', {});
+  if (!isPlainObj(mySounds)) mySounds = {};
+  const myBufs = {};
+  async function decodeMySound(kind) {
+    const f = mySounds[kind];
+    if (!f || !f.dataUrl) { delete myBufs[kind]; return; }
+    ensureAudio();
+    if (!actx) return;
+    try {
+      const ab = await (await fetch(f.dataUrl)).arrayBuffer();
+      myBufs[kind] = await actx.decodeAudioData(ab);
+    } catch (e) { delete myBufs[kind]; log(`소리 파일을 읽지 못했어요: ${f.name}`, 'warn'); }
+  }
+  function playMine(kind, t, v) {
+    const buf = myBufs[kind];
+    if (!buf) return;
+    const src = actx.createBufferSource(), g = actx.createGain();
+    src.buffer = buf; g.gain.value = v;
+    src.connect(g).connect(actx.destination);
+    src.start(t);
+  }
+  SOUNDS.lieFile = (t, v) => playMine('lie', t, v);
+  SOUNDS.runeFile = (t, v) => playMine('rune', t, v);
+  // 효과음 묶음: mine = 예전 알리미 소리(거탐·룬), new = 새 소리, files = 내 소리 파일, none = 효과음 끄기(음성만)
+  const soundOf = (kind) => {
+    const set = S.alerts.soundSet;
+    if (set === 'none') return null;
+    if (kind === 'lie' || kind === 'rune') {
+      if (set === 'files' && myBufs[kind]) return `${kind}File`;
+      if (set === 'mine' || set === 'files') return `${kind}Mine`;
+    }
+    return KINDS[kind].sound;
+  };
+  const everyOf = (kind) => {
+    const name = soundOf(kind);
+    if (!name) return 0;
+    if (name.endsWith('File')) return Math.max(800, Math.round(myBufs[kind].duration * 1000)); // 예전처럼 끊김 없이 반복
+    if (name.endsWith('Mine')) return MINE_NOTES[name].reduce((a, n) => a + n[2] + n[3], 0);
+    return KINDS[kind].every;
+  };
+  function updMySoundState() {
+    const el = $('mySoundState');
+    if (!el) return;
+    el.textContent = ['lie', 'rune'].map((k) => `${k === 'lie' ? '거탐' : '룬'}: ${mySounds[k] ? mySounds[k].name : '없음'}`).join(' · ');
+  }
+  function setMySound(kind, file) {
+    if (!file) return;
+    if (file.size > 1500000) { log('소리 파일이 너무 커요 (1.5MB 이하로 해 주세요)', 'warn'); return; }
+    const rd = new FileReader();
+    rd.onload = async () => {
+      mySounds[kind] = { name: file.name, dataUrl: rd.result };
+      if (!store.set('ma.sounds', mySounds)) { delete mySounds[kind]; return; }
+      await decodeMySound(kind);
+      updMySoundState();
+      if (myBufs[kind]) { log(`${kind === 'lie' ? '거탐' : '룬'} 소리 파일: ${file.name}`, 'ok'); playSound(`${kind}File`); }
+    };
+    rd.readAsDataURL(file);
+  }
+
+  // ── 화면 테두리 깜빡임 (start.bat 이 띄우는 flash.ps1 도우미가 게임 위에 그려요) ──
+  let flashOk = false, shotOk = false;
+  // PC 의 우리 서버(serve.ps1, localhost)로 열었을 때만 쓰는 기능들: 테두리 깜빡임·사진 파일 저장·단축키·모델 업데이트.
+  // 웹사이트(깃허브 페이지)로 열면 PC 에 우리 프로그램이 없으니 아예 묻지 않아요.
+  const LOCAL_SERVER = location.protocol !== 'file:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  async function checkFlash() {
+    const el = $('flashState'), el2 = $('shotState');
+    if (location.protocol === 'file:') { el.textContent = 'start.bat으로 열어야 돼요'; el2.textContent = 'start.bat으로 열어야 돼요'; return; }
+    if (!LOCAL_SERVER) {
+      const off = '웹사이트 버전에는 없어요';
+      el.textContent = off; el2.textContent = off;
+      const hs = $('hotkeyState'); if (hs) hs.textContent = off;
+      return;
+    }
+    try {
+      const st = await (await fetch('status', { cache: 'no-store' })).json();
+      flashOk = !!st.flash; shotOk = !!st.shots; hotkeyOk = !!st.hotkey;
+      const hs = $('hotkeyState');
+      if (hs) hs.textContent = hotkeyOk ? '사용 가능 (Ctrl + Alt 1초 꾹)' : '윈도우에서 start.bat으로 열었을 때만 돼요';
+      el.textContent = flashOk ? '사용 가능' : '윈도우에서 start.bat으로 열었을 때만 돼요';
+      el2.textContent = shotOk ? `저장 위치: ${st.shotDir || '거탐기록'} (최근 ${st.keep || 40}장)` : '사용 불가';
+    } catch (e) { flashOk = false; shotOk = false; el.textContent = '확인 못 함'; el2.textContent = '확인 못 함'; }
+  }
+  // ── 모델 업데이트 (update.ps1): 서버가 켜질 때 확인해요. 새 모델을 받으면 새로고침 없이 바로 바꿔 써요 ──
+  const upd = { last: 0, modelsAt: Date.now(), seenAt: 0 };
+  const updWhen = (ms) => { const d = new Date(ms); return `${d.getMonth() + 1}/${d.getDate()} ${hms(d).slice(0, 5)}`; };
+  function updText(st) {
+    if (!st || st.state === 'none') return '아직 확인 안 함';
+    if (st.state === 'off') return '꺼짐 (update.json 에 주소 없음)';
+    const when = st.at ? updWhen(st.at) : '';
+    const got = (st.changed || []).filter((n) => /\.onnx$/.test(n));
+    if (st.state === 'ok') return got.length ? `${when} 새 모델 받음: ${got.join(', ')}` : `${when} 확인, 최신이에요`;
+    return `${when} 일부 실패: ${st.msg || ''}`;
+  }
+  async function pollUpdate(now, force) {
+    if (!LOCAL_SERVER) { const el = $('updState'); if (el && force) el.textContent = '웹사이트 버전은 늘 최신이에요'; return; }
+    if (!force && now - upd.last < 60000) return;
+    upd.last = now;
+    let st;
+    try { st = await (await fetch('update/status', { cache: 'no-store' })).json(); } catch (e) { return; }
+    const el = $('updState');
+    if (el) el.textContent = updText(st);
+    if (!st || !st.at || st.at === upd.seenAt) return;
+    upd.seenAt = st.at;
+    const got = (st.changed || []).some((n) => /\.(onnx|json)$/.test(n));
+    if (got && st.at > upd.modelsAt) {
+      upd.modelsAt = Date.now();
+      modelListP = null;
+      yolo.hits = 0; yolo.active = false;
+      initYolo(); initYoloExtra(); checkLieModels();
+      log(`새 거탐 모델을 받아서 바로 바꿨어요 (${(st.changed || []).join(', ')})`, 'ok');
+    }
+  }
+
+  // ── 게임 중 단축키 Ctrl + Alt 1초 꾹 (start.bat 이 띄우는 hotkey.ps1 도우미가 누른 횟수를 세요) ──
+  // 누르면 지금 게임 화면을 '놓친 거탐'으로 1.5초 간격 3장 저장하고, 짧은 확인음을 내요.
+  let hotkeyOk = false;
+  const hk = { seq: null, last: 0, busy: false, saving: false };
+  async function pollHotkey(now) {
+    if (!hotkeyOk || hk.busy || now - hk.last < 1000) return;
+    hk.last = now; hk.busy = true;
+    try {
+      const n = Number((await (await fetch('hotkey', { cache: 'no-store' })).text()).trim()) || 0;
+      if (hk.seq != null && n > hk.seq) onHotkey();
+      hk.seq = n;
+    } catch (e) { /* 서버가 잠깐 없을 때는 다음에 다시 봐요 */ } finally { hk.busy = false; }
+  }
+  async function onHotkey() {
+    if (hk.saving) return;
+    if (src.mode !== 'share') { log('단축키를 눌렀지만 화면 공유 중이 아니에요 (HK)', 'warn'); return; }
+    hk.saving = true;
+    playSound('soft');
+    log('단축키: 놓친 거탐 화면 저장 시작 (HK)', 'ok');
+    let saved = 0;
+    try {
+      for (let i = 0; i < 3; i++) {
+        if (i) await new Promise((r) => setTimeout(r, 1500));
+        if (src.mode !== 'share') break;
+        const id = await saveSample('frame', 'lie_missed', frameBlob(), { best: yolo.last ? yolo.last.best : null, w: src.w, h: src.h, hotkey: true });
+        if (id != null) saved++;
+        if (i === 0) saveShotFile('missed');
+      }
+    } finally { hk.saving = false; }
+    log(`단축키: 놓친 거탐 화면 ${saved}장 저장 (HK)`, 'ok');
+  }
+
+  // 거탐 알림 순간의 화면을 앱 폴더의 거탐기록에 jpg 로 남겨요 (예전 알리미처럼 최근 40장)
+  async function saveShotFile(kind, boxes) {
+    if (!S.alerts.saveShot || !shotOk || src.mode === 'none' || !src.w) return;
+    const c = document.createElement('canvas');
+    c.width = src.w; c.height = src.h;
+    const x = c.getContext('2d');
+    x.drawImage(fc, 0, 0);
+    if (boxes && boxes.length) {
+      x.strokeStyle = '#ff2020'; x.lineWidth = Math.max(3, Math.round(src.w / 640));
+      for (const b of boxes) if (b) x.strokeRect(b.x, b.y, b.w, b.h);
+    }
+    const blob = await canvasToBlob(c, 'image/jpeg', 0.85);
+    if (!blob) return;
+    try {
+      const r = await fetch(`shot?kind=${encodeURIComponent(kind)}`, { method: 'POST', body: blob, headers: { 'Content-Type': 'image/jpeg' } });
+      if (!r.ok) log(`거탐 화면 저장 실패 (${r.status})`, 'warn');
+    } catch (e) { log('거탐 화면 저장 실패', 'warn'); }
+  }
+  function requestFlash(kind, sec) {
+    if (!flashOk) return;
+    fetch('flash', { method: 'POST', body: `${kind} ${sec}`, headers: { 'Content-Type': 'text/plain' } }).catch(() => {});
+  }
+
+  function playSound(name) {
+    if (!name) return;
+    ensureAudio();
+    if (!actx || !SOUNDS[name]) return;
+    const v = Number(S.alerts.volume) || 0;
+    if (v <= 0) return;
+    try { SOUNDS[name](actx.currentTime + 0.02, v); } catch (e) { /* 무시 */ }
+  }
+
+  let koVoice = null;
+  function pickVoice() {
+    try { koVoice = speechSynthesis.getVoices().find((v) => /ko/i.test(v.lang)) || null; } catch (e) { koVoice = null; }
+  }
+  if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
+  function speak(text) {
+    if (!S.alerts.tts || !text || !('speechSynthesis' in window)) return;
+    try {
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = 'ko-KR';
+      if (koVoice) u.voice = koVoice;
+      u.volume = clamp(Number(S.alerts.volume) || 0, 0, 1);
+      speechSynthesis.speak(u);
+    } catch (e) { /* 무시 */ }
+  }
+
+  function showNotification(kind, key, msg) {
+    if (!S.alerts.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+    try {
+      const n = new Notification('메이플 사냥 알리미', { body: msg, tag: key, renotify: true, requireInteraction: kind === 'lie' });
+      n.onclick = () => { try { window.focus(); } catch (e) { /* 무시 */ } ackAlert(); n.close(); };
+      n.onclose = () => openNotifs.delete(n);
+      openNotifs.add(n);
+    } catch (e) { /* 무시 */ }
+  }
+
+  function fireAlert(kind, key, msg, opts = {}) {
+    const K = KINDS[kind];
+    const t = Date.now();
+    const cd = (Number(S.alerts.cooldownSec) || 0) * 1000;
+    if (!opts.force && cd > 0 && lastFired.has(key) && t - lastFired.get(key) < cd) return false;
+    lastFired.set(key, t);
+    log(msg, 'alert');
+    // 샘플은 알림이 실제로 나갈 때만 저장해요 (재알림 대기 중이면 저장 안 함)
+    if (opts.sample) opts.sampleP = opts.sample();
+    const shotP = opts.noShot ? null : makeShot(opts.boxes);
+    if (S.alerts.flash && (kind === 'lie' || kind === 'rune' || kind === 'janus')) requestFlash(kind, Number(S.alerts.flashSec) || 3);
+    const mute = !!opts.silent; // 소리·말하기·윈도우 알림 없이 화면 막대만
+    if (cur && K.prio < cur.prio) {
+      if (!mute) { playSound(soundOf(kind)); showNotification(kind, key, msg); }
+      if (!opts.noPhone) sendPhone(kind, msg, shotP);
+      return true;
+    }
+    const every = mute ? 0 : everyOf(kind);
+    cur = { kind, key, msg, prio: K.prio, at: t, until: t + (Number(S.alerts.loopSec) || 20) * 1000, every, next: every ? t + every : Infinity, opts };
+    // 거탐·룬 효과음은 시간이 아니라 횟수로: 정확히 alerts.repeat 번(기본 3번) 울려요 (사용자 요청)
+    if ((kind === 'lie' || kind === 'rune') && every) cur.left = Math.max(1, Math.round(Number(S.alerts.repeat) || 3)) - 1;
+    $('alertMsg').textContent = msg;
+    $('alertTime').textContent = hms(new Date(t));
+    renderFeedback(kind, opts);
+    $('alertBar').hidden = false;
+    if (!mute) {
+      playSound(soundOf(kind));
+      speak(opts.speak || K.speak || msg);
+      showNotification(kind, key, msg);
+    }
+    if (!opts.noPhone) sendPhone(kind, msg, shotP);
+    updPip();
+    return true;
+  }
+
+  function ackAlert() {
+    if (!cur) return;
+    if (S.alerts.flash && ['lie', 'rune', 'janus'].includes(cur.kind)) requestFlash('stop', 1);
+    cur = null;
+    $('alertBar').hidden = true;
+    $('alertFeedback').innerHTML = '';
+    document.title = baseTitle;
+    try { speechSynthesis.cancel(); } catch (e) { /* 무시 */ }
+    for (const n of openNotifs) { try { n.close(); } catch (e) { /* 무시 */ } }
+    openNotifs.clear();
+    updPip();
+  }
+
+  function renderFeedback(kind, opts) {
+    const box = $('alertFeedback');
+    box.innerHTML = '';
+    const btn = (text, fn) => {
+      const b = document.createElement('button');
+      b.textContent = text;
+      b.onclick = () => { fn(); ackAlert(); };
+      box.appendChild(b);
+    };
+    if (opts.feedback === 'lie') {
+      // 알림 뒤에 더 찍은 사진들: 맞아요면 박스 있는 건 정답, 박스 없는 건 '놓친 거탐'(나중에 박스 그리기) / 오알림이면 전부 오알림
+      const more = () => (opts.burst && opts.burst.list) || [];
+      btn('맞아요', () => {
+        relabelSample(opts.sampleP, 'lie_true');
+        for (const b of more()) relabelSample(b.p, b.boxes ? 'lie_true' : 'lie_missed');
+        log(`거탐 알림: 맞아요로 기록 (사진 ${1 + more().length}장)`, 'ok');
+      });
+      btn('오알림', () => {
+        relabelSample(opts.sampleP, 'lie_false');
+        for (const b of more()) relabelSample(b.p, 'lie_false');
+        const n = rememberLieFp(opts.boxes, opts.fw, opts.fh);
+        log(`거탐 알림: 오알림으로 기록${n ? ` (이 자리 ${n}곳 기억)` : ''}`, 'ok');
+      });
+    } else if (opts.feedback === 'rune') {
+      btn('맞아요', () => {
+        relabelSample(opts.sampleP, 'rune_true');
+        if (!runeIcon && opts.blobs && opts.blobs[0] && opts.mmImg) learnRuneIcon(opts.mmImg, opts.blobs[0]);
+        log('룬 알림: 맞아요로 기록', 'ok');
+      });
+      btn('오알림(이 자리 무시)', () => {
+        relabelSample(opts.sampleP, 'rune_false');
+        const pts = (opts.blobs || []).map((b) => [Math.round(b.cx * 10) / 10, Math.round(b.cy * 10) / 10]);
+        if (pts.length) {
+          ignoreList.push({ hash: opts.hash, pts });
+          while (ignoreList.length > 200) ignoreList.shift();
+          saveIgnore();
+          updIgnoreState();
+        }
+        log(`룬 알림: 오알림, 이 맵에서 ${pts.length}곳 무시`, 'ok');
+      });
+    }
+  }
+
+  function tickAlerts(now) {
+    if (!cur) return;
+    if (cur.left != null) {
+      if (cur.left > 0 && now >= cur.next) { playSound(soundOf(cur.kind)); cur.left--; cur.next = now + cur.every; }
+    } else if (cur.every && now >= cur.next && now < cur.until) {
+      playSound(soundOf(cur.kind));
+      cur.next = now + cur.every;
+    }
+    const on = Math.floor(now / 1000) % 2 === 0;
+    document.title = on ? `🔴 ${cur.msg}` : baseTitle;
+  }
+
+  // 휴대폰 전송용 스크린샷 (가로 최대 1280, JPEG 0.8, 박스는 빨강)
+  const shotC = document.createElement('canvas');
+  function makeShot(boxes) {
+    if (!S.alerts.shot || src.mode === 'none' || !src.w) return null;
+    const sc = Math.min(1, 1280 / src.w);
+    shotC.width = Math.round(src.w * sc);
+    shotC.height = Math.round(src.h * sc);
+    const x = shotC.getContext('2d');
+    x.drawImage(fc, 0, 0, shotC.width, shotC.height);
+    if (boxes && boxes.length) {
+      x.strokeStyle = '#ff2020';
+      x.lineWidth = 3;
+      for (const b of boxes) if (b) x.strokeRect(b.x * sc, b.y * sc, b.w * sc, b.h * sc);
+    }
+    return canvasToBlob(shotC, 'image/jpeg', 0.8);
+  }
+
+  const DISCORD_RE = /^https:\/\/([a-z]+\.)?discord(app)?\.com\/api\/webhooks\//;
+  async function postForm(url, fd) {
+    try {
+      const r = await fetch(url, { method: 'POST', body: fd });
+      return r.ok ? 'OK' : `실패 ${r.status}`;
+    } catch (e) {
+      if (e instanceof TypeError) return '전송함(응답 확인 불가)';
+      return `실패 ${e && e.message}`;
+    }
+  }
+  async function sendPhone(kind, msg, shotP, force) {
+    if (!force && !(S.alerts.phone && S.alerts.phone[kind])) return null;
+    const hasD = !!S.alerts.discord, hasT = !!(S.alerts.tgToken && S.alerts.tgChat);
+    if (!hasD && !hasT) return null;
+    const text = `[메이플 알리미] ${msg} (${hms()})`;
+    let shot = null;
+    try { shot = shotP ? await shotP : null; } catch (e) { shot = null; }
+    const res = [];
+    if (hasD) {
+      if (!DISCORD_RE.test(S.alerts.discord)) res.push('디스코드: 주소 형식이 달라요');
+      else {
+        const fd = new FormData();
+        fd.append('payload_json', JSON.stringify({ content: text }));
+        if (shot) fd.append('files[0]', shot, 'screen.jpg');
+        res.push(`디스코드: ${await postForm(S.alerts.discord, fd)}`);
+      }
+    }
+    if (hasT) {
+      const base = `https://api.telegram.org/bot${encodeURIComponent(S.alerts.tgToken).replace(/%3A/gi, ':')}`;
+      const fd = new FormData();
+      fd.append('chat_id', S.alerts.tgChat);
+      if (shot) { fd.append('caption', text); fd.append('photo', shot, 'screen.jpg'); }
+      else fd.append('text', text);
+      res.push(`텔레그램: ${await postForm(`${base}/${shot ? 'sendPhoto' : 'sendMessage'}`, fd)}`);
+    }
+    const out = res.join(' · ');
+    $('phoneState').textContent = `${hms()} ${out}`;
+    return out;
+  }
+
+  function updNotifState() {
+    const el = $('notifState');
+    if (!('Notification' in window)) { el.textContent = '이 브라우저는 지원 안 함'; return; }
+    const p = Notification.permission;
+    el.textContent = p === 'granted' ? '허용됨' : p === 'denied' ? '차단됨 (주소창 왼쪽 아이콘에서 바꿔요)' : '아직 안 물어봄';
+  }
+
+  // ───────────────────────── 상태 칩 · PiP ─────────────────────────
+  let pipWin = null;
+  function chipStates() {
+    const hasSrc = src.mode !== 'none';
+    const out = {};
+    // 거탐
+    if (!S.lie.enabled) out.lie = ['idle', '꺼짐'];
+    else if (yolo.error) out.lie = ['warn', yolo.error === 'file' ? '사용 불가' : yolo.error === 'nomodel' ? '모델 없음' : '모델 오류'];
+    else if (!yolo.ready) out.lie = ['warn', '모델 준비 중'];
+    else if (yolo.active) out.lie = ['alert', '떴어요!'];
+    else if (!hasSrc) out.lie = ['idle', '대기'];
+    else out.lie = ['ok', `감시 중 ${yolo.last ? yolo.last.best.toFixed(2) : '-'}`];
+    // 룬 · 유저
+    const mmChip = (rule, st, activeText) => {
+      if (!rule.enabled) return ['idle', '꺼짐'];
+      if (!S.minimap.roi) return ['warn', '미니맵 지정 필요'];
+      if (!hasSrc) return ['idle', '대기'];
+      if (st.active) return ['alert', activeText];
+      return ['ok', '없음'];
+    };
+    out.rune = mmChip(S.rules.rune, mm.rune, '룬 있음!');
+    out.user = mmChip(S.rules.user, mm.user, `${mm.user.passed.length || mm.user.cands.length}명`);
+    // 화면
+    if (src.mode === 'none') out.screen = ['idle', '없음'];
+    else if (src.mode === 'image') out.screen = ['warn', '스크린샷 시험'];
+    else if (Date.now() - src.lastFrameAt > 5000) out.screen = ['warn', '변화 없음'];
+    else out.screen = ['ok', src.w ? `${src.w}×${src.h}` : '받는 중'];
+    return out;
+  }
+  const CHIP_IDS = { lie: 'chipLie', rune: 'chipRune', user: 'chipUser', screen: 'chipScreen' };
+  const CHIP_NAMES = { lie: '거짓말 탐지기', rune: '룬', user: '다른 유저', screen: '화면' };
+  function updChips() {
+    const st = chipStates();
+    for (const k of Object.keys(CHIP_IDS)) {
+      const el = $(CHIP_IDS[k]);
+      const cls = `chip ${st[k][0]}`;
+      if (el.className !== cls) el.className = cls;
+      const v = el.querySelector('.v');
+      if (v.textContent !== st[k][1]) v.textContent = st[k][1];
+    }
+    updPip(st);
+  }
+
+  const PIP_CSS = `
+    html,body{margin:0;background:#121218;color:#ecebf5;font:13px/1.4 "Malgun Gothic",system-ui,sans-serif}
+    .g{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px}
+    .chip{background:#1b1b24;border:1px solid #33334a;border-radius:8px;padding:5px 8px}
+    .chip .k{font-size:11px;color:#9a98b3}.chip .v{font-size:15px;font-weight:700}
+    .chip.ok .v{color:#3ecf8e}.chip.idle .v{color:#9a98b3}.chip.warn .v{color:#ffb454}
+    .chip.alert{border-color:#ff4d4f;background:#3a1418}.chip.alert .v{color:#ff8587}
+    #a{margin:0 8px 8px;padding:8px;border-radius:8px;background:#4a1218;border:2px solid #ff4d4f;font-weight:800;cursor:pointer;text-align:center}
+    #a.none{background:#1b1b24;border-color:#33334a;color:#9a98b3;font-weight:400;cursor:default}`;
+  async function openPip() {
+    if (pipWin && !pipWin.closed) { try { pipWin.focus(); } catch (e) { /* 무시 */ } return; }
+    let w = null;
+    try {
+      if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: 300, height: 200 });
+      else w = window.open('', 'maPip', 'width=300,height=200');
+    } catch (e) { w = window.open('', 'maPip', 'width=300,height=200'); }
+    if (!w) { log('작은 상태창을 열지 못했어요 (팝업 차단?)', 'warn'); return; }
+    const d = w.document;
+    d.title = '알리미 상태';
+    const style = d.createElement('style');
+    style.textContent = PIP_CSS;
+    d.head.appendChild(style);
+    d.body.innerHTML = `<div class="g">${Object.keys(CHIP_IDS).map((k) => `<div class="chip idle" data-c="${k}"><div class="k">${CHIP_NAMES[k]}</div><div class="v">-</div></div>`).join('')}</div><div id="a" class="none">알림 없음</div>`;
+    d.getElementById('a').addEventListener('click', () => ackAlert());
+    w.addEventListener('pagehide', () => { if (pipWin === w) pipWin = null; });
+    pipWin = w;
+    updPip();
+  }
+  function updPip(st) {
+    if (!pipWin) return;
+    if (pipWin.closed) { pipWin = null; return; }
+    try {
+      const d = pipWin.document;
+      st = st || chipStates();
+      for (const k of Object.keys(CHIP_IDS)) {
+        const el = d.querySelector(`[data-c="${k}"]`);
+        if (!el) continue;
+        el.className = `chip ${st[k][0]}`;
+        el.querySelector('.v').textContent = st[k][1];
+      }
+      const a = d.getElementById('a');
+      if (cur) { a.className = ''; a.textContent = `${cur.msg} — 눌러서 확인`; } else { a.className = 'none'; a.textContent = '알림 없음'; }
+    } catch (e) { pipWin = null; }
+  }
+
+  // ───────────────────────── 미리보기 · 영역 지정 ─────────────────────────
+  const pv = $('preview');
+  const pvx = pv.getContext('2d');
+  let mode = null; // roi-mini | roi-lie | crop | roi-tpl:<id>
+  let drag = null; // {x0,y0,x1,y1} 프레임 좌표
+  const MODE_HINT = {
+    'roi-mini': '미리보기에서 미니맵을 드래그해서 감싸 주세요 (Esc 취소)',
+    'roi-lie': '거탐 창이 뜨는 범위를 드래그해 주세요. 보통은 전체 화면이 좋아요 (Esc 취소)',
+    crop: '등록할 그림을 드래그해서 감싸 주세요 (Esc 취소)',
+    tpl: '이 이미지를 찾을 범위를 드래그해 주세요 (Esc 취소)',
+    'roi-janus': '야누스 아이콘의 남은 시간 숫자만 작게 드래그해 주세요 (Esc 취소)',
+    'roi-exp': '경험치 막대(또는 퍼센트 글자)를 드래그해 주세요 (Esc 취소)',
+  };
+  const MODE_BTNS = { 'roi-mini': ['btnRoiMini'], 'roi-lie': ['btnRoiLie'], crop: ['btnCrop', 'btnCrop2'], 'roi-janus': ['btnRoiJanus'], 'roi-exp': ['btnRoiExp'] };
+
+  function setMode(m) {
+    if (m && src.mode === 'none') { log('먼저 화면 공유를 시작하거나 스크린샷을 열어 주세요', 'warn'); return; }
+    mode = mode === m ? null : m;
+    drag = null;
+    for (const [k, ids] of Object.entries(MODE_BTNS)) for (const id of ids) $(id).classList.toggle('on', mode === k);
+    $('modeHint').textContent = mode ? MODE_HINT[mode.startsWith('roi-tpl:') ? 'tpl' : mode] : '';
+  }
+
+  function evToFrame(e) {
+    const r = pv.getBoundingClientRect();
+    return {
+      x: clamp(((e.clientX - r.left) / r.width) * src.w, 0, src.w),
+      y: clamp(((e.clientY - r.top) / r.height) * src.h, 0, src.h),
+    };
+  }
+  pv.addEventListener('pointerdown', (e) => {
+    if (!mode || src.mode === 'none') return;
+    const p = evToFrame(e);
+    drag = { x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+    pv.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  });
+  pv.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const p = evToFrame(e);
+    drag.x1 = p.x; drag.y1 = p.y;
+    drawPreview();
+  });
+  pv.addEventListener('pointerup', () => {
+    if (!drag) return;
+    const r = {
+      x: Math.round(Math.min(drag.x0, drag.x1)), y: Math.round(Math.min(drag.y0, drag.y1)),
+      w: Math.round(Math.abs(drag.x1 - drag.x0)), h: Math.round(Math.abs(drag.y1 - drag.y0)),
+    };
+    drag = null;
+    if (r.w < 4 || r.h < 4) { drawPreview(); return; }
+    const m = mode;
+    setMode(null);
+    applyRect(m, r);
+    drawPreview();
+  });
+
+  function applyRect(m, r) {
+    const ref = { w: src.w, h: src.h };
+    if (m === 'roi-mini') {
+      S.minimap.roi = r; S.minimap.ref = ref;
+      saveSettings();
+      resetMinimap();
+      log(`미니맵 영역 지정: ${r.w}×${r.h}`, 'ok');
+      if (src.mode !== 'none') scanMinimap();
+    } else if (m === 'roi-lie') {
+      S.lie.roi = r; S.lie.ref = ref;
+      saveSettings();
+      yolo.hits = 0;
+      log(`거탐 감시 영역 지정: ${r.w}×${r.h}`, 'ok');
+    } else if (m === 'roi-janus') {
+      S.janus.roi = r; S.janus.ref = ref;
+      saveSettings();
+      Object.assign(jn, { pending: null, text: '', unknown: 0 });
+      log(`야누스 읽을 영역 지정: ${r.w}×${r.h}`, 'ok');
+    } else if (m === 'roi-exp') {
+      S.exp.roi = r; S.exp.ref = ref;
+      saveSettings();
+      resetExp();
+      log(`경험치 읽을 영역 지정: ${r.w}×${r.h}`, 'ok');
+    } else if (m === 'crop') {
+      addTemplateFromRect(r);
+    } else if (m && m.startsWith('roi-tpl:')) {
+      const t = templates.find((x) => x.id === m.slice(8));
+      if (!t) return;
+      const tref = t.ref || ref;
+      const fx = tref.w / src.w, fy = tref.h / src.h;
+      t.roi = { x: r.x * fx, y: r.y * fy, w: r.w * fx, h: r.h * fy };
+      t.ref = tref;
+      saveTemplates();
+      renderTemplates();
+      log(`"${t.name}" 찾을 영역 지정`, 'ok');
+    }
+    updRoiTexts();
+  }
+
+  function updRoiTexts() {
+    const r = S.minimap.roi;
+    if (!r) $('mmState').textContent = '지정 안 함';
+    else {
+      const g = getRoi(S.minimap);
+      $('mmState').textContent = `${Math.round(r.w)}×${Math.round(r.h)} (${Math.round(r.x)}, ${Math.round(r.y)})${g && g.scaled ? ' · 화면 크기가 달라 보정 중' : ''}`;
+    }
+    const roiTxt = (o) => (o.roi ? `${Math.round(o.roi.w)}×${Math.round(o.roi.h)} (${Math.round(o.roi.x)}, ${Math.round(o.roi.y)})` : '지정 안 함');
+    $('janusRoiState').textContent = roiTxt(S.janus);
+    $('expRoiState').textContent = roiTxt(S.exp);
+    const l = S.lie.roi;
+    if (!l) $('lieRoiState').textContent = '전체 화면';
+    else {
+      const g = getRoi(S.lie);
+      $('lieRoiState').textContent = `${Math.round(l.w)}×${Math.round(l.h)} 지정${g && g.scaled ? ' · 보정 중' : ''}`;
+    }
+  }
+
+  function drawPreview() {
+    if (src.mode === 'none' || !src.w) {
+      if (pv.width !== 960) { pv.width = 960; pv.height = 540; }
+      pvx.fillStyle = '#0b0b10';
+      pvx.fillRect(0, 0, pv.width, pv.height);
+      return;
+    }
+    const W = Math.min(1280, src.w), H = Math.round((W * src.h) / src.w);
+    if (pv.width !== W || pv.height !== H) { pv.width = W; pv.height = H; }
+    const k = W / src.w;
+    pvx.drawImage(fc, 0, 0, W, H);
+    const rect = (r, col, dash, lw = 2) => {
+      pvx.setLineDash(dash || []);
+      pvx.strokeStyle = col;
+      pvx.lineWidth = lw;
+      pvx.strokeRect(r.x * k, r.y * k, r.w * k, r.h * k);
+      pvx.setLineDash([]);
+    };
+    pvx.font = 'bold 13px sans-serif';
+    const mr = getRoi(S.minimap);
+    if (mr) rect(mr, '#22e0e0');
+    const lr = getRoi(S.lie);
+    if (lr) rect(lr, '#ffd23f', [8, 6]);
+    const jr = S.janus.enabled && getRoi(S.janus);
+    if (jr) rect(jr, '#ff9f1a');
+    const er = S.exp.enabled && getRoi(S.exp);
+    if (er) rect(er, '#7cff6b');
+    for (const t of templates) {
+      if (!t.enabled) continue;
+      const tr = getRoi(t);
+      if (tr) rect(tr, '#9a9a9a', [4, 4], 1);
+      const st = tplState.get(t.id);
+      if (st && st.box && st.score >= t.threshold) {
+        rect(st.box, '#3ecf8e');
+        pvx.fillStyle = '#3ecf8e';
+        pvx.fillText(`${t.name} ${st.score.toFixed(2)}`, st.box.x * k, Math.max(12, st.box.y * k - 4));
+      }
+    }
+    if (yolo.last && Date.now() - yolo.last.at < 5000) {
+      for (const d of yolo.last.dets) {
+        const strong = d.score >= S.lie.threshold;
+        rect(d, strong ? '#ff2a2a' : 'rgba(255,90,90,.55)', strong ? null : [3, 3], strong ? 3 : 1);
+        pvx.fillStyle = strong ? '#ff2a2a' : 'rgba(255,120,120,.8)';
+        pvx.fillText(d.score.toFixed(2), d.x * k, Math.max(12, d.y * k - 4));
+      }
+    }
+    if (drag) {
+      const r = { x: Math.min(drag.x0, drag.x1), y: Math.min(drag.y0, drag.y1), w: Math.abs(drag.x1 - drag.x0), h: Math.abs(drag.y1 - drag.y0) };
+      rect(r, '#ffffff', [6, 4]);
+    }
+  }
+
+  // ───────────────────────── 상태 초기화 ─────────────────────────
+  function resetMinimap() {
+    mm.last = null; mm.gray = null; mm.hash = ''; mm.roi = null;
+    mm.title = null;
+    Object.assign(mm.map, { title: null, stableSince: 0, leftAt: 0, pending: 0 });
+    for (const k of ['rune', 'user']) Object.assign(mm[k], { hits: 0, miss: 0, active: false, quiet: false, cands: [], passed: [] });
+    drawMmZoom();
+  }
+  function resetDetectors() {
+    resetMinimap();
+    yolo.hits = 0; yolo.low = 0; yolo.active = false; yolo.last = null; yolo.lastRun = 0;
+    tplState.clear();
+    jn.pending = null; jn.text = ''; jn.unknown = 0;
+    xp.lastRaw = null;
+    // 화면이 바뀌기 전에 보낸 검사 결과는 버려요 (다른 화면에 잘못 붙지 않게)
+    yolo.pending = null;
+    match.cur = null;
+    runeCnn.pending = null;
+  }
+
+  // ───────────────────────── 틱 루프 ─────────────────────────
+  const tk = { lastPreview: 0, lastCollect: 0 };
+  function onTick() {
+    const now = Date.now();
+    try {
+      grabFrame();
+      if (src.mode !== 'none' && src.w) {
+        if (now - mm.lastScan >= (S.scanMs || 250)) { mm.lastScan = now; if (S.minimap.roi) scanMinimap(); }
+        if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= S.lie.interval * 1000) { yolo.lastRun = now; runLie(); }
+        // 워커가 응답 없이 오래 걸리면 풀어 줘요
+        if (yolo.busy && now - (yolo.busyAt || 0) > 15000) yolo.busy = false;
+        if (match.busy && now - (match.busyAt || 0) > 20000) match.busy = false;
+        runNextTemplate(now);
+        if (S.janus.enabled && S.janus.roi && now - jn.last >= 1000) { jn.last = now; checkJanus(now); }
+        if (S.exp.enabled && S.exp.roi && now - xp.last >= (S.exp.everySec || 5) * 1000) { xp.last = now; checkExp(now); }
+        if (runeCnn.busy && now - (runeCnn.busyAt || 0) > 5000) runeCnn.busy = false;
+        if (S.collect.auto && src.mode === 'share' && mm.last && now - tk.lastCollect >= S.collect.everySec * 1000) {
+          tk.lastCollect = now;
+          saveSample('minimap', mm.rune.active ? 'auto_rune' : 'auto_none', minimapBlob(), mmMeta());
+        }
+      }
+      tickTimers(now);
+      tickJanus(now);
+      tickAlerts(now);
+      pollHotkey(now);
+      pollUpdate(now);
+      updChips();
+      if (!document.hidden && now - tk.lastPreview >= 200) { tk.lastPreview = now; drawPreview(); }
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  function startTicker() {
+    try {
+      const w = new Worker('js/tick-worker.js');
+      w.onmessage = onTick;
+      w.onerror = () => { w.terminate(); setInterval(onTick, 250); };
+      w.postMessage({ cmd: 'start', ms: 250 });
+    } catch (e) {
+      setInterval(onTick, 250);
+    }
+  }
+
+  // ───────────────────────── data-bind ─────────────────────────
+  function updShows() {
+    for (const el of document.querySelectorAll('[data-show]')) el.textContent = fmtNum(getPath(S, el.dataset.show));
+  }
+  function bindAll() {
+    for (const el of document.querySelectorAll('[data-bind]')) {
+      const p = el.dataset.bind;
+      const v = getPath(S, p);
+      if (el.type === 'checkbox') el.checked = !!v;
+      else el.value = v == null ? '' : v;
+      if (el._bound) continue;
+      el._bound = true;
+      const ev = el.type === 'range' ? 'input' : 'change';
+      el.addEventListener(ev, () => {
+        let nv;
+        if (el.type === 'checkbox') nv = el.checked;
+        else if (el.type === 'number' || el.type === 'range' || (el.tagName === 'SELECT' && [...el.options].every((o) => o.value !== '' && !isNaN(Number(o.value))))) {
+          nv = Number(el.value);
+          if (!Number.isFinite(nv)) return;
+        } else nv = el.value.trim();
+        setPath(S, p, nv);
+        saveSettings();
+        updShows();
+        onSettingChanged(p, nv);
+      });
+    }
+    updShows();
+  }
+  function onSettingChanged(p, v) {
+    if (p === 'lie.threads' || p === 'lie.model') { yolo.hits = 0; yolo.active = false; initYolo(); }
+    if (p === 'lie.extra') initYoloExtra();
+    if (p === 'lie.enabled' && !v) { yolo.active = false; yolo.hits = 0; }
+    if (p.startsWith('rules.rune')) { mm.rune.hits = 0; mm.rune.active = mm.rune.active && S.rules.rune.enabled; }
+    if (p.startsWith('rules.user')) { mm.user.hits = 0; mm.user.active = mm.user.active && S.rules.user.enabled; }
+    if (p === 'alerts.notify' && v && 'Notification' in window && Notification.permission === 'default') {
+      Notification.requestPermission().then(updNotifState).catch(() => {});
+    }
+    if (p === 'exp.mode') resetExp();
+    if (p.startsWith('exp.')) updExp(Date.now());
+    if (p === 'janus.enabled' && !v) { jn.endAt = null; jn.ends = []; jn.pending = null; }
+  }
+
+  // ───────────────────────── 설정 백업 ─────────────────────────
+  function exportCfg() {
+    const data = { app: 'maple-alert', version: 1, settings: S, templates, runeIcon, ignore: ignoreList, lieIgnore, glyphs };
+    download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `maple-alert-settings-${stamp(new Date()).slice(0, 8)}.json`);
+    log('설정 파일을 저장했어요 (웹훅·토큰도 들어 있으니 남에게 주지 마세요)', 'ok');
+  }
+  async function importCfg(file) {
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!isPlainObj(data) || !isPlainObj(data.settings)) throw new Error('알리미 설정 파일이 아니에요');
+      const oldThreads = S.lie.threads;
+      S = deepMerge(clone(DEFAULTS), data.settings);
+      saveSettings();
+      templates = Array.isArray(data.templates) ? data.templates : [];
+      saveTemplates();
+      tplState.clear(); tplImgs.clear(); tplCache.clear();
+      setRuneIcon(isPlainObj(data.runeIcon) ? data.runeIcon : null);
+      ignoreList = Array.isArray(data.ignore) ? data.ignore : [];
+      saveIgnore();
+      lieIgnore = Array.isArray(data.lieIgnore) ? data.lieIgnore : [];
+      saveLieIgnore();
+      if (isPlainObj(data.glyphs)) {
+        glyphs = data.glyphs;
+        for (const k of ['janus', 'exp']) if (!isPlainObj(glyphs[k])) glyphs[k] = { glyphs: {} };
+        saveGlyphs();
+        for (const t of Object.values(trainers)) t.updKnown();
+      }
+      bindAll(); updSwatches(); updIgnoreState(); renderTemplates(); renderTimers(); updRoiTexts(); resetMinimap();
+      if (S.lie.threads !== oldThreads) initYolo();
+      log('설정을 불러왔어요', 'ok');
+    } catch (e) {
+      log(`설정을 불러오지 못했어요: ${e && e.message}`, 'warn');
+    }
+  }
+  function resetCfg() {
+    if (!confirm('설정, 등록한 이미지, 룬 아이콘, 무시한 자리, 타이머, 배운 숫자 모양을 모두 초기화할까요? (학습 데이터는 남아요)')) return;
+    for (const k of ['ma.settings', 'ma.templates', 'ma.runeIcon', 'ma.ignore', 'ma.lieIgnore', 'ma.timerRun', 'ma.glyphs', 'ma.sounds']) store.del(k);
+    location.reload();
+  }
+
+  // ───────────────────────── 버튼 연결 ─────────────────────────
+  function wire() {
+    $('btnShare').onclick = startShare;
+    if ($('btnCam')) $('btnCam').onclick = startCamera;
+    $('btnStop').onclick = stopSource;
+    $('btnTestImg').onclick = () => { ensureAudio(); $('fileTestImg').value = ''; $('fileTestImg').click(); };
+    $('fileTestImg').onchange = (e) => loadTestImage(e.target.files[0]);
+    $('btnPip').onclick = openPip;
+    $('btnAck').onclick = ackAlert;
+    $('btnRoiMini').onclick = () => setMode('roi-mini');
+    $('btnRoiLie').onclick = () => setMode('roi-lie');
+    $('btnCrop').onclick = () => setMode('crop');
+    $('btnCrop2').onclick = () => setMode('crop');
+    $('btnRoiJanus').onclick = () => setMode('roi-janus');
+    $('btnRoiExp').onclick = () => setMode('roi-exp');
+    $('btnExpReset').onclick = () => { resetExp(); log('경험치 기록을 다시 시작해요'); };
+    $('btnLieRoiClear').onclick = () => { S.lie.roi = null; S.lie.ref = null; saveSettings(); updRoiTexts(); log('거탐 감시 영역: 전체 화면'); };
+
+    for (const b of document.querySelectorAll('[data-pick]')) {
+      b.onclick = () => {
+        pickMode = pickMode === b.dataset.pick ? null : b.dataset.pick;
+        for (const x of document.querySelectorAll('[data-pick]')) x.classList.toggle('on', x.dataset.pick === pickMode);
+        if (pickMode && !mm.last) log('미니맵 영역을 지정하고 화면이 들어온 뒤에 색을 찍어 주세요', 'warn');
+      };
+    }
+    $('mmZoom').addEventListener('click', (e) => {
+      if (!pickMode || !mm.last) return;
+      const c = $('mmZoom'), r = c.getBoundingClientRect();
+      const z = c.width / mm.last.width;
+      const px = Math.floor(((e.clientX - r.left) / r.width) * c.width / z);
+      const py = Math.floor(((e.clientY - r.top) / r.height) * c.height / z);
+      const img = mm.last;
+      let sr = 0, sg = 0, sb = 0, n = 0;
+      for (let y = py - 1; y <= py + 1; y++) for (let x = px - 1; x <= px + 1; x++) {
+        if (x < 0 || y < 0 || x >= img.width || y >= img.height) continue;
+        const j = (y * img.width + x) * 4;
+        sr += img.data[j]; sg += img.data[j + 1]; sb += img.data[j + 2]; n++;
+      }
+      if (!n) return;
+      const col = [Math.round(sr / n), Math.round(sg / n), Math.round(sb / n)];
+      S.rules[pickMode].color = col;
+      saveSettings();
+      updSwatches();
+      mm[pickMode].hits = 0;
+      log(`${pickMode === 'rune' ? '룬' : '다른 유저'} 색을 RGB(${col.join(', ')})로 정했어요`, 'ok');
+      pickMode = null;
+      for (const x of document.querySelectorAll('[data-pick]')) x.classList.remove('on');
+      scanMinimap();
+    });
+    $('btnRuneIconClear').onclick = () => { setRuneIcon(null); log('룬 아이콘 학습을 지웠어요'); };
+    $('btnIgnoreClear').onclick = () => { ignoreList = []; saveIgnore(); updIgnoreState(); log('무시한 자리를 모두 지웠어요'); };
+    $('btnLieIgnoreClear').onclick = () => { lieIgnore = []; saveLieIgnore(); updIgnoreState(); log('거탐 오알림 자리를 모두 지웠어요'); };
+    $('btnUpdNow').onclick = async () => {
+      if (!LOCAL_SERVER) { $('updState').textContent = '웹사이트 버전은 늘 최신이에요 (새로고침하면 새 버전)'; return; }
+      try { await fetch('update', { method: 'POST', body: 'now', headers: { 'Content-Type': 'text/plain' } }); } catch (e) { log('업데이트 확인을 시작하지 못했어요', 'warn'); return; }
+      $('updState').textContent = '확인 중…';
+      log('거탐 모델 업데이트를 확인하고 있어요');
+      for (const ms of [4000, 12000, 30000, 90000]) setTimeout(() => pollUpdate(Date.now(), true), ms);
+    };
+    $('btnRuneMissed').onclick = async () => {
+      if (!mm.last) { log('미니맵 화면이 없어요', 'warn'); return; }
+      const id = await saveSample('minimap', 'rune_missed', minimapBlob(), mmMeta());
+      if (id != null) log('놓친 룬 미니맵을 저장했어요', 'ok');
+    };
+    $('btnLieMissed').onclick = async () => {
+      if (src.mode === 'none') { log('화면이 없어요', 'warn'); return; }
+      const id = await saveSample('frame', 'lie_missed', frameBlob(), { best: yolo.last ? yolo.last.best : null, w: src.w, h: src.h });
+      if (id != null) log('놓친 거탐 화면을 저장했어요', 'ok');
+    };
+
+    $('btnAddTimer').onclick = () => {
+      S.timers.push({ id: `t${Date.now()}`, name: `타이머 ${S.timers.length + 1}`, minutes: 30, repeat: false, warn: true });
+      saveSettings();
+      renderTimers();
+    };
+
+    $('btnTestSound').onclick = () => { playSound(soundOf('lie')); setTimeout(() => playSound(soundOf('rune')), 1600); };
+    $('soundFileLie').onchange = (e) => { setMySound('lie', e.target.files[0]); e.target.value = ''; };
+    $('soundFileRune').onchange = (e) => { setMySound('rune', e.target.files[0]); e.target.value = ''; };
+    $('btnSoundFileLie').onclick = () => { ensureAudio(); $('soundFileLie').click(); };
+    $('btnSoundFileRune').onclick = () => { ensureAudio(); $('soundFileRune').click(); };
+    $('btnSoundFileClear').onclick = () => { mySounds = {}; store.del('ma.sounds'); delete myBufs.lie; delete myBufs.rune; updMySoundState(); log('내 소리 파일을 지웠어요'); };
+    $('btnTestFlash').onclick = async () => {
+      await checkFlash();
+      if (!flashOk) { log('화면 테두리 깜빡임은 윈도우에서 start.bat으로 열었을 때만 돼요', 'warn'); return; }
+      requestFlash('lie', 2);
+      setTimeout(() => requestFlash('rune', 2), 2300);
+    };
+    $('btnTestAlert').onclick = () => { ensureAudio(); fireAlert('system', 'test', '알림 시험이에요. 확인을 눌러 주세요', { force: true }); };
+    // 거탐·룬 알림을 실제와 같은 경로로 울려요 (학습 데이터·거탐기록·휴대폰 전송은 안 해요)
+    $('btnTestLie').onclick = () => { ensureAudio(); fireAlert('lie', 'test-lie', '거탐 알림 시험이에요. 확인을 눌러 주세요', { force: true, noShot: true, noPhone: true }); };
+    $('btnTestRune').onclick = () => { ensureAudio(); fireAlert('rune', 'test-rune', '룬 알림 시험이에요. 확인을 눌러 주세요', { force: true, noShot: true, noPhone: true }); };
+    $('btnNotifPerm').onclick = async () => {
+      if (!('Notification' in window)) return updNotifState();
+      try { await Notification.requestPermission(); } catch (e) { /* 무시 */ }
+      updNotifState();
+    };
+    $('btnTestPhone').onclick = async () => {
+      if (!S.alerts.discord && !(S.alerts.tgToken && S.alerts.tgChat)) { $('phoneState').textContent = '디스코드 웹훅이나 텔레그램 토큰·채팅 ID를 먼저 넣어 주세요'; return; }
+      $('phoneState').textContent = '보내는 중…';
+      await sendPhone('system', '시험 전송이에요', makeShot(), true);
+    };
+
+    $('btnExportZip').onclick = exportZip;
+    $('btnClearData').onclick = async () => {
+      if (!confirm('모은 학습 데이터를 모두 지울까요? 되돌릴 수 없어요.')) return;
+      try { await DB.clear(); $('dataState').textContent = '모두 지웠어요'; refreshCounts(); } catch (e) { $('dataState').textContent = `지우기 실패: ${e && e.message}`; }
+    };
+    $('btnExportCfg').onclick = exportCfg;
+    $('btnImportCfg').onclick = () => { $('fileCfg').value = ''; $('fileCfg').click(); };
+    $('fileCfg').onchange = (e) => importCfg(e.target.files[0]);
+    $('btnResetCfg').onclick = resetCfg;
+
+    const isTyping = (t) => t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+    document.addEventListener('keydown', (e) => {
+      if (isTyping(e.target)) return;
+      if (cur && (e.key === ' ' || e.key === 'Enter' || e.key === 'Escape')) { e.preventDefault(); ackAlert(); return; }
+      if (e.key === 'Escape' && mode) setMode(null);
+      if (e.key === 'Escape' && pickMode) { pickMode = null; for (const x of document.querySelectorAll('[data-pick]')) x.classList.remove('on'); }
+    });
+    const unlock = () => { ensureAudio(); };
+    document.addEventListener('pointerdown', unlock, { once: true, capture: true });
+    document.addEventListener('keydown', unlock, { once: true, capture: true });
+  }
+
+  // ───────────────────────── 시작 ─────────────────────────
+  function boot() {
+    wire();
+    bindAll();
+    updSwatches();
+    setRuneIcon(runeIcon);
+    updIgnoreState();
+    updNotifState();
+    initMatch();
+    renderTemplates();
+    renderTimers();
+    updShareUi();
+    drawMmZoom();
+    drawPreview();
+    refreshCounts();
+    makeTrainer('janusLearn', 'janus', () => S.janus, '야누스 숫자', '1:17');
+    makeTrainer('expLearn', 'exp', () => S.exp, '경험치 글자', '12.345%');
+    updExp(Date.now());
+    initYolo();
+    checkLieModels();
+    initYoloExtra();
+    initRuneCnn();
+    checkFlash();
+    updMySoundState();
+    decodeMySound('lie'); decodeMySound('rune');
+    startTicker();
+    log('알리미를 열었어요. 화면 공유를 시작하세요.');
+  }
+  boot();
+
+  // 헤드리스 테스트용으로만 상태를 살짝 보여 줘요.
+  window.__ma = { get state() { return { src: { mode: src.mode, w: src.w, h: src.h }, yolo: { ready: yolo.ready, error: yolo.error, last: yolo.last, active: yolo.active, extraReady: yolo2.ready }, alert: cur && { kind: cur.kind, msg: cur.msg }, janus: { text: jn.text, sec: jn.sec, endAt: jn.endAt, alerted: jn.alerted }, exp: { pct: xp.pct, text: xp.text, n: xp.series.length, level: xp.level }, runeCnn: { ready: runeCnn.ready }, rune: { active: mm.rune.active, passed: mm.rune.passed.length, cands: mm.rune.cands.length } }; }, expStats: () => expStats(Date.now()), glyphs: () => glyphs };
+})();

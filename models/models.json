@@ -1,0 +1,1 @@
+{ "lie_all_int8.onnx": true, "lie_new_int8.onnx": true, "lie_int8.onnx": false, "lie_n_int8.onnx": false, "rune_cnn.onnx": false }

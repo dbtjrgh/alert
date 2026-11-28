@@ -1,0 +1,25 @@
+{
+  "names": [
+    "0",
+    "1",
+    "captcha",
+    "color",
+    "origin",
+    "star",
+    "polygon",
+    "violetta"
+  ],
+  "base_classes": 6,
+  "new_classes": 2,
+  "output_rows": 12,
+  "parts": {
+    "base": {
+      "file": "lie_int8.onnx",
+      "sha256": "a6b8a2e13e5e17f2165226ce379bcda2ddeb583220006a1ad8f567299a7d1391"
+    },
+    "new": {
+      "file": "lie_new_int8.onnx",
+      "sha256": "ea759dbe51fbbf1db571a6b07b227cd59cbf480d7fa6e8db9027a8ad9857f179"
+    }
+  }
+}
