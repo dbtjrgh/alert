@@ -159,7 +159,6 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div class="row"><label>CPU 스레드</label><select data-bind="lie.threads"><option value="1">1</option><option value="2">2 (권장)</option><option value="4">4</option></select></div>
         <div class="row"><span class="lbl">최근 결과</span><span id="lieStat" class="stat">-</span></div>
         <div class="row"><span class="lbl">감시 영역</span><span id="lieRoiState" class="stat">전체 화면</span><button class="small" id="btnLieRoiClear">전체 화면으로</button></div>
-        <div class="row"><button id="btnLieMissed">거탐을 놓쳤어요 (지금 화면 저장)</button></div>
         <div class="row"><span class="lbl">오알림 자리</span><span id="lieIgnoreState" class="stat">0개</span><button class="small" id="btnLieIgnoreClear">초기화</button></div>
         <div class="hint">알림에서 <b>오알림</b>을 누르면 그 자리를 기억해요. 같은 자리에 낮은 점수(0.75 미만)로 다시 잡히면 빼요. 높은 점수는 그대로 알려요.</div>
         <div class="row"><span class="lbl">게임 중 단축키</span><span id="hotkeyState" class="stat">확인 중…</span></div>
@@ -188,7 +187,6 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
           <div class="row"><label>우리 모델로 확인</label><input type="checkbox" data-bind="rules.rune.cnn"><span id="runeCnnState" class="stat">확인 중…</span></div>
           <div class="row"><label>우리 모델 기준</label><input class="grow" type="range" min="0.2" max="0.95" step="0.05" data-bind="rules.rune.cnnThr"><span class="val" data-show="rules.rune.cnnThr"></span></div>
           <div class="row"><span class="lbl">무시한 자리</span><span id="ignoreState" class="stat">0개</span><button class="small" id="btnIgnoreClear">초기화</button></div>
-          <div class="row"><button id="btnRuneMissed">룬을 놓쳤어요 (미니맵 저장)</button></div>
         </div>
 
         <div class="card">
@@ -289,7 +287,8 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div class="hint">우리 전용 인식 모델을 학습시키기 위한 자료예요. 알림 창의 <b>맞아요 / 오알림</b> 버튼과 <b>놓쳤어요</b> 버튼을 누를 때마다 정답이 붙은 화면 조각이 쌓여요. 거탐 화면에는 채팅이나 닉네임이 찍힐 수 있으니 공유 전에 확인해 주세요.</div>
         <div class="row"><label>자동 수집</label><input type="checkbox" data-bind="collect.auto"><input type="number" min="5" max="600" data-bind="collect.everySec"><span class="hint">초마다 미니맵 저장</span></div>
         <table class="counts" id="countTable"></table>
-        <div class="row"><button id="btnExportZip" class="primary">ZIP으로 내보내기</button><button id="btnClearData" class="danger">모두 지우기</button></div>
+        <div class="row"><label>처음 보는 화면</label><input type="checkbox" data-bind="collect.odd"><span class="hint">평소 사냥 화면과 크게 다른 그림(창·처음 보는 거탐 등)이 몇 초 그대로면 한 장 저장 (30초에 한 장까지, 켤 때마다 200장까지)</span></div>
+        <div class="row"><button id="btnExportNew" class="primary" title="사냥 끝나고 누르세요. 지난번 내보낸 뒤 새로 모인 것만 다운로드 폴더에 ZIP 으로 저장해요">새로 모인 것 ZIP</button><button id="btnExportZip">전체 ZIP</button><button id="btnClearData" class="danger">모두 지우기</button></div>
         <div id="dataState" class="stat"></div>
       </div>
     </details>

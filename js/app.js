@@ -65,7 +65,7 @@
       soundSet: 'mine', flash: true, flashSec: 3, saveShot: true,
       phone: { lie: true, rune: true, user: true, tpl: true, janus: true, timer: false, system: true },
     },
-    collect: { auto: false, everySec: 30 },
+    collect: { auto: false, everySec: 30, odd: true }, // odd: 처음 보는 화면 자동 저장 (사용자 11-29)
     timers: [
       { id: 't1', name: '재획비', minutes: 30, repeat: false, warn: true },
       { id: 't2', name: '경험치 쿠폰', minutes: 30, repeat: false, warn: true },
@@ -300,7 +300,7 @@
   // ───────────────────────── 학습 데이터 (IndexedDB) ─────────────────────────
   const LABELS = {
     minimap: ['rune_detected', 'rune_true', 'rune_false', 'rune_missed', 'auto_rune', 'auto_none'],
-    frame: ['lie_detected', 'lie_true', 'lie_false', 'lie_missed', 'lie_uncertain'],
+    frame: ['lie_detected', 'lie_true', 'lie_false', 'lie_missed', 'lie_uncertain', 'odd_screen'],
   };
   const DB = (() => {
     let dbp = null;
@@ -469,12 +469,19 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   }
 
-  async function exportZip() {
+  // onlyNew: 지난번 내보낸 뒤 새로 모인 것만 (사냥 끝나고 누르는 버튼). 마지막으로 내보낸 번호는 이 크롬에 기억해요.
+  const EXPORTED_KEY = 'ma.exportedMaxId';
+  async function exportZip(onlyNew) {
     const ds = $('dataState');
     try {
       ds.textContent = '자료를 읽는 중…';
-      const recs = await DB.all();
-      if (!recs.length) { ds.textContent = '저장된 자료가 없어요'; return; }
+      let recs = await DB.all();
+      let since = 0;
+      if (onlyNew === true) {
+        try { since = Number(localStorage.getItem(EXPORTED_KEY)) || 0; } catch (e) { since = 0; }
+        recs = recs.filter((r) => r.id > since);
+      }
+      if (!recs.length) { ds.textContent = onlyNew === true ? '지난번 내보낸 뒤로 새로 모인 자료가 없어요' : '저장된 자료가 없어요'; return; }
       const csv = ['file,label,ts,mapHash,roi'];
       const jsonl = [];
       const entries = [];
@@ -492,9 +499,11 @@
       entries.push({ name: 'meta.jsonl', data: new TextEncoder().encode(jsonl.join('\n') + '\n'), date: new Date() });
       const zip = await buildZip(entries, (i, n) => { if (i % 20 === 0 || i === n) ds.textContent = `묶는 중… ${i}/${n}`; });
       const d = new Date();
-      download(zip, `maple-alert-data-${stamp(d).slice(0, 13)}.zip`);
-      ds.textContent = `${recs.length}개를 ZIP으로 내보냈어요 (${(zip.size / 1048576).toFixed(1)}MB)`;
-      log(`학습 데이터 ${recs.length}개 ZIP 내보내기`, 'ok');
+      download(zip, `maple-alert-data-${onlyNew === true ? 'new-' : ''}${stamp(d).slice(0, 13)}.zip`);
+      const maxId = recs.reduce((m, r) => Math.max(m, r.id), since);
+      try { localStorage.setItem(EXPORTED_KEY, String(maxId)); } catch (e) { /* 무시 */ }
+      ds.textContent = `${recs.length}개를 ZIP으로 내보냈어요 (${(zip.size / 1048576).toFixed(1)}MB) — 다운로드 폴더에 있어요`;
+      log(`학습 데이터 ${recs.length}개 ZIP 내보내기${onlyNew === true ? ' (새로 모인 것만)' : ''}`, 'ok');
     } catch (e) {
       ds.textContent = `내보내기 실패: ${e && e.message}`;
     }
@@ -2431,6 +2440,75 @@
     runeCnn.pending = null;
   }
 
+  // ───────────── 처음 보는 화면 자동 저장 (사용자 11-29) ─────────────
+  // 사냥 화면은 비슷한 그림이 반복돼요. 2초마다 화면을 32×18 칸 밝기로 줄여서 지금까지 본 그림들과 비교해요.
+  // 칸마다 '몇 번 연속 그대로였는지'를 세고, 평소와 크게 다르면서 4초 넘게 그대로인 칸(= 창처럼 고정된 것)이
+  // 많으면 후보, 두 번 연속 후보면 한 장 저장해요. 사냥 이펙트처럼 계속 바뀌는 칸은 '그대로'가 아니라서 빠져요.
+  // 화면 대부분이 바뀌면 맵 이동으로 보고 새로 익혀요(20초 쉼). 저장한 그림도 기억에 넣어서 같은 장면은 다시 안 찍어요.
+  // 사냥이 끝나면 '새로 모인 것 ZIP'으로 내보내 Claude 가 보고 판단해요.
+  // 숫자는 실제 사냥 화면 129장 + 창 합성으로 정했어요 (거탐 창 크기 ≈ 화면의 17%, 맵이 바뀌면 큰 칸 56~93%).
+  // 기억에는 10초 지난 그림만 넣어요(DELAY): 창이 막 뜬 그림을 바로 기억하면 다음 순간부터 '본 적 있는 그림'이 돼서요.
+  const ODD = { W: 32, H: 18, EVERY: 2000, MEM: 600, ADD: 10, DIFF: 30, MIN: 40, MAP: 0.6, KEEP: 12, HOLD: 2, GAP: 30000, MAX: 200, WARM: 30000, MAPWARM: 20000, DELAY: 10000 };
+  const odd = { last: 0, mem: [], queue: [], prev: null, stab: null, streak: 0, lastSave: 0, saved: 0, warmUntil: 0, mid: null, midx: null, cv: null, cx: null, startedAt: 0, dbg: [] };
+  function oddRemember(fp) { odd.mem.push(fp); if (odd.mem.length > ODD.MEM) odd.mem.shift(); }
+  window.__maOdd = () => ({ on: !!(S.collect && S.collect.odd), mem: odd.mem.length, saved: odd.saved, streak: odd.streak, recent: odd.dbg.slice(-12) });
+  function oddFp() {
+    if (!odd.cv) {
+      odd.mid = document.createElement('canvas'); odd.mid.width = 256; odd.mid.height = 144;
+      odd.midx = odd.mid.getContext('2d');
+      odd.cv = document.createElement('canvas'); odd.cv.width = ODD.W; odd.cv.height = ODD.H;
+      odd.cx = odd.cv.getContext('2d', { willReadFrequently: true });
+      odd.midx.imageSmoothingQuality = 'high'; odd.cx.imageSmoothingQuality = 'high';
+    }
+    odd.midx.drawImage(fc, 0, 0, 256, 144);
+    odd.cx.drawImage(odd.mid, 0, 0, ODD.W, ODD.H);
+    const d = odd.cx.getImageData(0, 0, ODD.W, ODD.H).data;
+    const fp = new Float32Array(ODD.W * ODD.H);
+    for (let i = 0; i < fp.length; i++) fp[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+    return fp;
+  }
+  function checkOdd(now) {
+    if (!S.collect.odd || src.mode !== 'share' || !src.w) return;
+    if (now - odd.last < ODD.EVERY) return;
+    odd.last = now;
+    if (odd.startedAt !== src.startedAt) { odd.startedAt = src.startedAt; odd.mem = []; odd.queue = []; odd.prev = null; odd.stab = null; odd.streak = 0; odd.warmUntil = now + ODD.WARM; }
+    // 10초 지난 그림을 기억으로 옮겨요 (비슷한 그림이 이미 있으면 하나만)
+    while (odd.queue.length && now - odd.queue[0].t >= ODD.DELAY) { const q = odd.queue.shift(); if (q.add) oddRemember(q.fp); }
+    const fp = oddFp();
+    const n = fp.length;
+    if (!odd.stab || odd.stab.length !== n) odd.stab = new Uint8Array(n);
+    for (let i = 0; i < n; i++) odd.stab[i] = odd.prev && Math.abs(fp[i] - odd.prev[i]) < ODD.KEEP ? Math.min(255, odd.stab[i] + 1) : 0;
+    let best = null, bestBig = Infinity;
+    for (const m of odd.mem) {
+      let big = 0;
+      for (let i = 0; i < n && big < bestBig; i++) if (Math.abs(fp[i] - m[i]) > ODD.DIFF) big++;
+      if (big < bestBig) { bestBig = big; best = m; }
+    }
+    let cand = null;
+    if (best && now >= odd.warmUntil) {
+      if (bestBig >= n * ODD.MAP) {
+        odd.mem = []; odd.queue = []; odd.streak = 0; odd.warmUntil = now + ODD.MAPWARM; // 맵 이동·로딩: 새 맵을 처음부터 익혀요 (저장 안 함)
+        odd.dbg.push(`map ${bestBig}`);
+      } else if (bestBig >= ODD.MIN) {
+        let held = 0;
+        for (let i = 0; i < n; i++) if (odd.stab[i] >= ODD.HOLD && Math.abs(fp[i] - best[i]) > ODD.DIFF) held++;
+        if (held >= ODD.MIN) cand = { big: bestBig, held };
+        odd.dbg.push(`${bestBig}/${held}`);
+      } else odd.dbg.push(`${bestBig}`);
+    } else odd.dbg.push(best ? 'warm' : '-');
+    if (odd.dbg.length > 50) odd.dbg.shift();
+    odd.prev = fp;
+    odd.streak = cand ? odd.streak + 1 : 0;
+    if (cand && odd.streak >= 2 && now - odd.lastSave >= ODD.GAP && odd.saved < ODD.MAX) {
+      odd.lastSave = now; odd.saved++; odd.streak = 0;
+      saveSample('frame', 'odd_screen', frameBlob(), { ...cand, w: src.w, h: src.h, best: yolo.last ? yolo.last.best : null, src: src.kind || 'screen' });
+      log(`처음 보는 화면을 한 장 저장했어요 (그대로인 다른 칸 ${cand.held}개, 이번에 ${odd.saved}장째)`);
+      oddRemember(fp); // 저장한 장면은 바로 기억 (같은 장면 다시 안 찍게)
+      return;
+    }
+    odd.queue.push({ t: now, fp, add: !best || bestBig >= ODD.ADD }); // 비슷한 그림이 이미 있으면 기억에 안 더해요
+  }
+
   // ───────────────────────── 틱 루프 ─────────────────────────
   const tk = { lastPreview: 0, lastCollect: 0 };
   function onTick() {
@@ -2451,6 +2529,7 @@
           tk.lastCollect = now;
           saveSample('minimap', mm.rune.active ? 'auto_rune' : 'auto_none', minimapBlob(), mmMeta());
         }
+        checkOdd(now);
       }
       tickTimers(now);
       tickJanus(now);
@@ -2617,16 +2696,7 @@
       log('거탐 모델 업데이트를 확인하고 있어요');
       for (const ms of [4000, 12000, 30000, 90000]) setTimeout(() => pollUpdate(Date.now(), true), ms);
     };
-    $('btnRuneMissed').onclick = async () => {
-      if (!mm.last) { log('미니맵 화면이 없어요', 'warn'); return; }
-      const id = await saveSample('minimap', 'rune_missed', minimapBlob(), mmMeta());
-      if (id != null) log('놓친 룬 미니맵을 저장했어요', 'ok');
-    };
-    $('btnLieMissed').onclick = async () => {
-      if (src.mode === 'none') { log('화면이 없어요', 'warn'); return; }
-      const id = await saveSample('frame', 'lie_missed', frameBlob(), { best: yolo.last ? yolo.last.best : null, w: src.w, h: src.h });
-      if (id != null) log('놓친 거탐 화면을 저장했어요', 'ok');
-    };
+    // '거탐/룬을 놓쳤어요' 수동 버튼은 뺐어요 (사용자 11-29: 수동 버튼은 불안, 처음 보는 화면 자동 저장으로 대신)
 
     $('btnAddTimer').onclick = () => {
       S.timers.push({ id: `t${Date.now()}`, name: `타이머 ${S.timers.length + 1}`, minutes: 30, repeat: false, warn: true });
@@ -2661,7 +2731,8 @@
       await sendPhone('system', '시험 전송이에요', makeShot(), true);
     };
 
-    $('btnExportZip').onclick = exportZip;
+    $('btnExportZip').onclick = () => exportZip(false);
+    if ($('btnExportNew')) $('btnExportNew').onclick = () => exportZip(true);
     $('btnClearData').onclick = async () => {
       if (!confirm('모은 학습 데이터를 모두 지울까요? 되돌릴 수 없어요.')) return;
       try { await DB.clear(); $('dataState').textContent = '모두 지웠어요'; refreshCounts(); } catch (e) { $('dataState').textContent = `지우기 실패: ${e && e.message}`; }
