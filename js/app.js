@@ -2044,6 +2044,7 @@ body.rune #fr{animation-name:fr}
     aw.win = w;
     w.document.body.className = kind === 'rune' ? 'rune' : 'lie';
     w.document.getElementById('msg').textContent = msg;
+    w.document.title = msg; // 크롬 창 맨 위 바는 못 없애서(크롬 보안), 바 글자라도 알림 문구로
     try { w.focus(); } catch (e) { /* 무시 */ }
     clearInterval(aw.timer);
     aw.timer = setInterval(drawAlertWin, 200);
@@ -2316,14 +2317,21 @@ body.rune #fr{animation-name:fr}
   }
 
   const PIP_CSS = `
-    html,body{margin:0;background:#121218;color:#ecebf5;font:13px/1.4 "Malgun Gothic",system-ui,sans-serif}
+    html,body{margin:0;min-height:100%;background:#121218;color:#ecebf5;font:13px/1.4 "Malgun Gothic",system-ui,sans-serif}
+    html{height:100%}body{height:100%}
     .g{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px}
     .chip{background:#1b1b24;border:1px solid #33334a;border-radius:8px;padding:5px 8px}
     .chip .k{font-size:11px;color:#9a98b3}.chip .v{font-size:15px;font-weight:700}
     .chip.ok .v{color:#3ecf8e}.chip.idle .v{color:#9a98b3}.chip.warn .v{color:#ffb454}
     .chip.alert{border-color:#ff4d4f;background:#3a1418}.chip.alert .v{color:#ff8587}
     #a{margin:0 8px 8px;padding:8px;border-radius:8px;background:#4a1218;border:2px solid #ff4d4f;font-weight:800;cursor:pointer;text-align:center}
-    #a.none{background:#1b1b24;border-color:#33334a;color:#9a98b3;font-weight:400;cursor:default}`;
+    #a.none{background:#1b1b24;border-color:#33334a;color:#9a98b3;font-weight:400;cursor:default}
+    body.flash-lie,body.flash-rune{cursor:pointer}
+    body.flash-lie{animation:pl .5s steps(1) infinite}
+    body.flash-rune{animation:pr .5s steps(1) infinite}
+    @keyframes pl{0%{background:#b3121a}50%{background:#b39a00}}
+    @keyframes pr{0%{background:#6a22b3}50%{background:#1f8fb3}}
+    body.flash-lie #a,body.flash-rune #a{font-size:20px;background:rgba(0,0,0,.55);border-color:#fff}`;
   async function openPip() {
     if (pipWin && !pipWin.closed) { try { pipWin.focus(); } catch (e) { /* 무시 */ } return; }
     let w = null;
@@ -2339,6 +2347,7 @@ body.rune #fr{animation-name:fr}
     d.head.appendChild(style);
     d.body.innerHTML = `<div class="g">${Object.keys(CHIP_IDS).map((k) => `<div class="chip idle" data-c="${k}"><div class="k">${CHIP_NAMES[k]}</div><div class="v">-</div></div>`).join('')}</div><div id="a" class="none">알림 없음</div>`;
     d.getElementById('a').addEventListener('click', () => ackAlert());
+    d.body.addEventListener('click', () => { if (cur) ackAlert(); });
     w.addEventListener('pagehide', () => { if (pipWin === w) pipWin = null; });
     pipWin = w;
     updPip();
@@ -2357,6 +2366,9 @@ body.rune #fr{animation-name:fr}
       }
       const a = d.getElementById('a');
       if (cur) { a.className = ''; a.textContent = `${cur.msg} — 눌러서 확인`; } else { a.className = 'none'; a.textContent = '알림 없음'; }
+      // 거탐·룬이면 상태창 전체가 번쩍여요 (누워서 노트북: 메이플 위에 항상 떠 있는 창이라 게임 포커스를 안 뺏어요)
+      const fl = cur && (cur.kind === 'lie' || cur.kind === 'rune') ? `flash-${cur.kind}` : '';
+      if (d.body.className !== fl) d.body.className = fl;
     } catch (e) { pipWin = null; }
   }
 
@@ -2892,6 +2904,12 @@ body.rune #fr{animation-name:fr}
     fillPopupScreens(false);
     if (AUTOSTART) {
       log('바로가기로 열었어요. 화면 공유를 바로 시작해요.');
+      // 누워서 노트북(큰 알림 창 꺼짐): 알리미 창을 처음 클릭하면 작은 상태창(항상 위, 알림 때 번쩍)을 열어요.
+      // 크롬이 이 창은 클릭 없이 못 열게 해서 하루 한 번 클릭이 필요해요.
+      if (!(S.alerts.popup && S.alerts.popup.enabled)) {
+        log('알리미 창을 한 번 클릭하면 작은 상태창이 열려요 (메이플 위에 떠서 알림 때 번쩍여요)');
+        document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
+      }
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
     } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
   }
