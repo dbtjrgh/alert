@@ -155,8 +155,13 @@
     resetDetectors();
   }
 
+  // 바탕화면 바로가기(…?autostart=1, 크롬 옵션: 전체 화면 자동 선택·소리 자동 허용)로 열면 클릭 없이 공유를 시작하고,
+  // 공유가 끊기면(탭 연결로 화면 구성이 바뀔 때 등) 5초 뒤 다시 이어요. 직접 '공유 중지'를 누르면 다시 잇지 않아요.
+  const AUTOSTART = /[?&]autostart=1(&|$)/.test(location.search);
+  let userStopped = false;
   async function startShare() {
     ensureAudio();
+    userStopped = false;
     let stream;
     try {
       // 기본은 '전체 화면'(모니터) — 메이플 창을 콕 집어 보지 않게 (사용자 요청 11-28). 고르는 창에서 바꿀 수는 있어요
@@ -222,6 +227,10 @@
       // 소리 없이 화면에만 (사용자 요청: 메이플이 켜지고 꺼질 때마다 삐삐삐가 울렸음)
       fireAlert('system', 'share-ended', kind === 'cam' ? 'OBS 카메라가 끊겼어요' : '화면 공유가 끊겼어요', { force: true, silent: true });
       updShareUi();
+      if (AUTOSTART && kind === 'screen' && !userStopped) {
+        log('5초 뒤 화면 공유를 다시 시작해요');
+        setTimeout(() => { if (src.mode === 'none' && !userStopped) { if (cur && cur.key === 'share-ended') ackAlert(); startShare(); } }, 5000);
+      }
     });
     if ('MediaStreamTrackProcessor' in window) {
       const proc = new MediaStreamTrackProcessor({ track: src.track });
@@ -240,6 +249,7 @@
   }
 
   function stopSource() {
+    userStopped = true;
     const was = src.mode;
     clearSource();
     if (was === 'share') log(src.kind === 'cam' ? 'OBS 카메라를 멈췄어요' : '화면 공유를 멈췄어요');
@@ -2780,7 +2790,10 @@
     updMySoundState();
     decodeMySound('lie'); decodeMySound('rune');
     startTicker();
-    log('알리미를 열었어요. 화면 공유를 시작하세요.');
+    if (AUTOSTART) {
+      log('바로가기로 열었어요. 전체 화면 공유를 바로 시작해요.');
+      setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
+    } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
   }
   boot();
 
