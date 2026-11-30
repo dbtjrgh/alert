@@ -2791,7 +2791,7 @@
     decodeMySound('lie'); decodeMySound('rune');
     startTicker();
     if (AUTOSTART) {
-      log('바로가기로 열었어요. 전체 화면 공유를 바로 시작해요.');
+      log('바로가기로 열었어요. 화면 공유를 바로 시작해요.');
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
     } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
   }
