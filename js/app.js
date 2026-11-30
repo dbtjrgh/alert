@@ -2316,30 +2316,36 @@ body.rune #fr{animation-name:fr}
     updPip(st);
   }
 
+  // 알림 막대 (사용자 12-01): 항상 맨 위에 뜨는 크롬 창(Document PiP)을 가로로 길게. 크롬이 허락하는 최대가
+  // 화면 폭의 약 80% × 높이 약 100 이라(시험함) 화면 위·아래 가장자리에 한 번 끌어다 두면 크롬이 자리를 기억해요.
+  // 평소엔 어두운 얇은 막대에 상태 한 줄, 알림 땐 상태는 숨기고 막대 전체가 번쩍 + 큰 글씨.
+  // 크롬이 이 창을 화면 캡처에서 빼서(display affinity 17) 알리미 화면 공유에 안 찍혀요 = 거탐 인식을 방해 안 해요.
   const PIP_CSS = `
-    html,body{margin:0;min-height:100%;background:#121218;color:#ecebf5;font:13px/1.4 "Malgun Gothic",system-ui,sans-serif}
-    html{height:100%}body{height:100%}
-    .g{display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:8px}
-    .chip{background:#1b1b24;border:1px solid #33334a;border-radius:8px;padding:5px 8px}
-    .chip .k{font-size:11px;color:#9a98b3}.chip .v{font-size:15px;font-weight:700}
+    html,body{margin:0;height:100%;overflow:hidden;background:#121218;color:#ecebf5;font:13px/1.3 "Malgun Gothic",system-ui,sans-serif}
+    body{display:flex;align-items:center;gap:8px;padding:0 10px;box-sizing:border-box}
+    .g{display:flex;flex-wrap:wrap;gap:6px}
+    .chip{background:#1b1b24;border:1px solid #33334a;border-radius:8px;padding:3px 9px;display:flex;gap:6px;align-items:baseline}
+    .chip .k{font-size:11px;color:#9a98b3}.chip .v{font-size:14px;font-weight:700;white-space:nowrap}
     .chip.ok .v{color:#3ecf8e}.chip.idle .v{color:#9a98b3}.chip.warn .v{color:#ffb454}
     .chip.alert{border-color:#ff4d4f;background:#3a1418}.chip.alert .v{color:#ff8587}
-    #a{margin:0 8px 8px;padding:8px;border-radius:8px;background:#4a1218;border:2px solid #ff4d4f;font-weight:800;cursor:pointer;text-align:center}
-    #a.none{background:#1b1b24;border-color:#33334a;color:#9a98b3;font-weight:400;cursor:default}
+    #a{flex:1;min-width:0;margin:0;padding:6px 12px;border-radius:8px;background:#4a1218;border:2px solid #ff4d4f;font-weight:800;font-size:16px;cursor:pointer;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #a.none{background:transparent;border-color:transparent;color:#6f6d88;font-weight:400;font-size:12px;cursor:default;text-align:right}
     body.flash-lie,body.flash-rune{cursor:pointer}
     body.flash-lie{animation:pl .5s steps(1) infinite}
     body.flash-rune{animation:pr .5s steps(1) infinite}
-    @keyframes pl{0%{background:#b3121a}50%{background:#b39a00}}
-    @keyframes pr{0%{background:#6a22b3}50%{background:#1f8fb3}}
-    body.flash-lie #a,body.flash-rune #a{font-size:20px;background:rgba(0,0,0,.55);border-color:#fff}`;
+    @keyframes pl{0%{background:#d0101a}50%{background:#e0c000}}
+    @keyframes pr{0%{background:#7a22d0}50%{background:#1fa8d8}}
+    body.flash-lie .g,body.flash-rune .g{display:none}
+    body.flash-lie #a,body.flash-rune #a{font-size:clamp(18px,55vh,46px);background:rgba(0,0,0,.4);border-color:#fff;color:#fff}`;
   async function openPip() {
     if (pipWin && !pipWin.closed) { try { pipWin.focus(); } catch (e) { /* 무시 */ } return; }
     let w = null;
+    const bw = Math.min(1900, Math.round((screen.availWidth || 1536) * 0.8)), bh = 96;
     try {
-      if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: 300, height: 200 });
-      else w = window.open('', 'maPip', 'width=300,height=200');
-    } catch (e) { w = window.open('', 'maPip', 'width=300,height=200'); }
-    if (!w) { log('작은 상태창을 열지 못했어요 (팝업 차단?)', 'warn'); return; }
+      if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: bw, height: bh });
+      else w = window.open('', 'maPip', `width=${bw},height=${bh}`);
+    } catch (e) { w = window.open('', 'maPip', `width=${bw},height=${bh}`); }
+    if (!w) { log('알림 막대를 열지 못했어요 (팝업 차단?)', 'warn'); return; }
     const d = w.document;
     d.title = '알리미 상태';
     const style = d.createElement('style');
@@ -2365,9 +2371,9 @@ body.rune #fr{animation-name:fr}
         el.querySelector('.v').textContent = st[k][1];
       }
       const a = d.getElementById('a');
-      if (cur) { a.className = ''; a.textContent = `${cur.msg} — 눌러서 확인`; } else { a.className = 'none'; a.textContent = '알림 없음'; }
-      // 거탐·룬이면 상태창 전체가 번쩍여요 (누워서 노트북: 메이플 위에 항상 떠 있는 창이라 게임 포커스를 안 뺏어요)
+      // 거탐·룬이면 막대 전체가 번쩍이고 문구만 크게 (누워서 노트북: 메이플 위에 항상 떠 있는 창이라 게임 포커스를 안 뺏어요)
       const fl = cur && (cur.kind === 'lie' || cur.kind === 'rune') ? `flash-${cur.kind}` : '';
+      if (cur) { a.className = ''; a.textContent = fl ? cur.msg : `${cur.msg} — 눌러서 확인`; } else { a.className = 'none'; a.textContent = '알림 없음 · 막대를 화면 위·아래 가장자리로 끌어다 두세요'; }
       if (d.body.className !== fl) d.body.className = fl;
     } catch (e) { pipWin = null; }
   }
@@ -2904,10 +2910,10 @@ body.rune #fr{animation-name:fr}
     fillPopupScreens(false);
     if (AUTOSTART) {
       log('바로가기로 열었어요. 화면 공유를 바로 시작해요.');
-      // 알리미 창을 처음 클릭하면 작은 상태창(항상 맨 위, 알림 때 번쩍)을 열어요. 크롬이 이 창은 클릭 없이 못 열게 해서 하루 한 번 클릭.
+      // 알리미 창을 처음 클릭하면 알림 막대(항상 맨 위, 알림 때 번쩍)를 열어요. 크롬이 이 창은 클릭 없이 못 열게 해서 하루 한 번 클릭.
       // 누워서 노트북: 메이플 위에 떠요. 책상 메인 컴: 큰 알림 창은 '지금 쓰고 있는 창' 뒤에 깔릴 수 있어서(윈도우 규칙, 시험함)
       // 항상 맨 위인 이 창을 서브 모니터 구석에 같이 두면 어떤 창을 쓰고 있어도 보여요.
-      log('알리미 창을 한 번 클릭하면 작은 상태창이 열려요 (항상 맨 위에 떠서 알림 때 번쩍여요)');
+      log('알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위, 화면 위·아래 가장자리에 끌어다 두면 그 자리를 기억해요)');
       document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
     } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
