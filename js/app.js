@@ -64,6 +64,8 @@
       volume: 0.7, tts: false, notify: true, loopSec: 3, repeat: 3, cooldownSec: 30, discord: '', tgToken: '', tgChat: '', shot: true,
       soundSet: 'mine', flash: true, flashSec: 3, saveShot: true,
       phone: { lie: true, rune: true, user: true, tpl: true, janus: true, timer: false, system: true },
+      // 다른 모니터에 큰 알림 창 (책상 = 메인 컴 서브 모니터용, 사용자 12-01). 노트북 하나로 할 땐 꺼 둬요(게임을 가려요)
+      popup: { enabled: false, screen: '' },
     },
     collect: { auto: false, everySec: 30, odd: true }, // odd: 처음 보는 화면 자동 저장 (사용자 11-29)
     timers: [
@@ -1974,6 +1976,98 @@
     fetch('flash', { method: 'POST', body: `${kind} ${sec}`, headers: { 'Content-Type': 'text/plain' } }).catch(() => {});
   }
 
+  // ───── 다른 모니터에 큰 알림 창 (책상: 메인 컴 서브 모니터, 사용자 12-01) ─────
+  // 크롬은 테두리만 투명하게 띄울 수 없어서, 고른 모니터 크기의 창을 띄우고 가장자리를 번쩍이게 하고
+  // 가운데에는 알리미가 받고 있는 지금 게임 화면을 그대로 그려요. 클릭·스페이스면 닫히고 알림도 확인돼요.
+  // 감지할 때는 사용자가 누른 게 아니라서 팝업이 막히지 않아야 해요(메인 컴 바로가기의 크롬 옵션 --disable-popup-blocking).
+  // 다른 모니터에 놓으려면 크롬 '창 관리' 권한이 필요해요('화면 목록' 버튼 한 번). 권한이 없으면 알리미 창이 있는 모니터에 떠요.
+  const aw = { win: null, timer: 0 };
+  const screenKey = (s) => `${s.label || '화면'} ${s.width}×${s.height} (${s.left},${s.top})`;
+  async function screenDetailsIfAllowed(ask) {
+    if (!('getScreenDetails' in window)) return null;
+    try {
+      if (!ask) {
+        const st = await navigator.permissions.query({ name: 'window-management' });
+        if (st.state !== 'granted') return null;
+      }
+      return await window.getScreenDetails();
+    } catch (e) { return null; }
+  }
+  async function pickAlertScreen() {
+    const sd = await screenDetailsIfAllowed(false);
+    if (!sd) return window.screen;
+    const want = S.alerts.popup && S.alerts.popup.screen;
+    return (want && sd.screens.find((x) => screenKey(x) === want)) || sd.screens.find((x) => !x.isPrimary) || sd.currentScreen;
+  }
+  function buildAlertWin(w) {
+    const d = w.document;
+    d.open();
+    d.write(`<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>알림</title><style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:'Malgun Gothic',sans-serif;cursor:pointer}
+#cv{position:absolute;left:30px;top:30px;width:calc(100% - 60px);height:calc(100% - 60px);object-fit:contain}
+#fr{position:absolute;inset:0;border:30px solid #f22;box-sizing:border-box;animation:fl .5s steps(1) infinite;pointer-events:none}
+body.rune #fr{animation-name:fr}
+@keyframes fl{0%{border-color:#ff2222}50%{border-color:#ffdd00}}
+@keyframes fr{0%{border-color:#aa44ff}50%{border-color:#44ccff}}
+#msg{position:absolute;left:50%;top:50px;transform:translateX(-50%);max-width:86%;text-align:center;background:rgba(0,0,0,.72);color:#fff;font-size:clamp(22px,3.4vw,56px);font-weight:700;padding:10px 30px;border-radius:14px}
+#hint{position:absolute;left:50%;bottom:50px;transform:translateX(-50%);background:rgba(0,0,0,.6);color:#ddd;font-size:20px;padding:6px 18px;border-radius:10px}
+</style></head><body><canvas id="cv"></canvas><div id="fr"></div><div id="msg"></div><div id="hint">클릭하거나 스페이스를 누르면 닫혀요</div></body></html>`);
+    d.close();
+    const done = () => { if (cur) ackAlert(); else closeAlertWin(); };
+    d.addEventListener('click', done);
+    d.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); done(); } });
+    w.addEventListener('beforeunload', () => { if (aw.win === w) { clearInterval(aw.timer); aw.win = null; } });
+  }
+  function drawAlertWin() {
+    const w = aw.win;
+    if (!w || w.closed) { clearInterval(aw.timer); aw.win = null; return; }
+    try {
+      if (src.mode === 'none' || !src.w) return;
+      const cv = w.document.getElementById('cv');
+      if (cv.width !== src.w || cv.height !== src.h) { cv.width = src.w; cv.height = src.h; }
+      cv.getContext('2d').drawImage(fc, 0, 0);
+    } catch (e) { /* 창이 닫히는 중 */ }
+  }
+  async function openAlertWin(kind, msg) {
+    const s = await pickAlertScreen();
+    const L = s.availLeft != null ? s.availLeft : (s.left || 0);
+    const T = s.availTop != null ? s.availTop : (s.top || 0);
+    const W = s.availWidth || s.width, H = s.availHeight || s.height;
+    let w = aw.win && !aw.win.closed ? aw.win : null;
+    if (!w) {
+      w = window.open('', 'ma-alert-win', `popup=yes,left=${L},top=${T},width=${W},height=${H}`);
+      if (!w) { log('큰 알림 창이 막혔어요 (팝업 차단). 메인 컴 바로가기로 열었는지 봐 주세요', 'warn'); return false; }
+      buildAlertWin(w);
+    }
+    // 크롬 옵션이나 이전 크기 때문에 다른 크기로 열릴 수 있어서, 매번 고른 모니터 크기·위치로 다시 맞춰요
+    try { w.moveTo(L, T); w.resizeTo(W, H); } catch (e) { /* 무시 */ }
+    aw.win = w;
+    w.document.body.className = kind === 'rune' ? 'rune' : 'lie';
+    w.document.getElementById('msg').textContent = msg;
+    try { w.focus(); } catch (e) { /* 무시 */ }
+    clearInterval(aw.timer);
+    aw.timer = setInterval(drawAlertWin, 200);
+    drawAlertWin();
+    return true;
+  }
+  function closeAlertWin() {
+    clearInterval(aw.timer);
+    if (aw.win && !aw.win.closed) { try { aw.win.close(); } catch (e) { /* 무시 */ } }
+    aw.win = null;
+  }
+  async function fillPopupScreens(ask) {
+    const sel = $('popupScreen');
+    if (!sel) return;
+    const sd = await screenDetailsIfAllowed(ask);
+    sel.innerHTML = '';
+    const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
+    add('', '자동 (주 모니터가 아닌 화면)');
+    if (sd) for (const s of sd.screens) add(screenKey(s), `${screenKey(s)}${s.isPrimary ? ' · 주 모니터' : ''}`);
+    else if (ask) log('크롬 창 관리 권한이 없어서 화면 목록을 못 읽었어요. 알리미 창이 있는 모니터에 떠요', 'warn');
+    sel.value = (S.alerts.popup && S.alerts.popup.screen) || '';
+    if (sel.value !== ((S.alerts.popup && S.alerts.popup.screen) || '')) sel.value = '';
+  }
+
   function playSound(name) {
     if (!name) return;
     ensureAudio();
@@ -2020,6 +2114,7 @@
     if (opts.sample) opts.sampleP = opts.sample();
     const shotP = opts.noShot ? null : makeShot(opts.boxes);
     if (S.alerts.flash && (kind === 'lie' || kind === 'rune' || kind === 'janus')) requestFlash(kind, Number(S.alerts.flashSec) || 3);
+    if (S.alerts.popup && S.alerts.popup.enabled && (kind === 'lie' || kind === 'rune')) openAlertWin(kind, msg);
     const mute = !!opts.silent; // 소리·말하기·윈도우 알림 없이 화면 막대만
     if (cur && K.prio < cur.prio) {
       if (!mute) { playSound(soundOf(kind)); showNotification(kind, key, msg); }
@@ -2045,6 +2140,7 @@
   }
 
   function ackAlert() {
+    closeAlertWin();
     if (!cur) return;
     if (S.alerts.flash && ['lie', 'rune', 'janus'].includes(cur.kind)) requestFlash('stop', 1);
     cur = null;
@@ -2650,6 +2746,9 @@
   // ───────────────────────── 버튼 연결 ─────────────────────────
   function wire() {
     $('btnShare').onclick = startShare;
+    if ($('btnPopupScreens')) $('btnPopupScreens').onclick = () => fillPopupScreens(true);
+    if ($('popupScreen')) $('popupScreen').onchange = (e) => { S.alerts.popup.screen = e.target.value; saveSettings(); };
+    if ($('btnTestPopup')) $('btnTestPopup').onclick = () => { ensureAudio(); fireAlert('lie', 'test-popup', '알림 창 시험이에요 (클릭하면 닫혀요)', { force: true, noShot: true, noPhone: true }); if (!S.alerts.popup.enabled) openAlertWin('lie', '알림 창 시험이에요 (클릭하면 닫혀요)'); };
     if ($('btnCam')) $('btnCam').onclick = startCamera;
     $('btnStop').onclick = stopSource;
     $('btnTestImg').onclick = () => { ensureAudio(); $('fileTestImg').value = ''; $('fileTestImg').click(); };
@@ -2790,6 +2889,7 @@
     updMySoundState();
     decodeMySound('lie'); decodeMySound('rune');
     startTicker();
+    fillPopupScreens(false);
     if (AUTOSTART) {
       log('바로가기로 열었어요. 화면 공유를 바로 시작해요.');
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
