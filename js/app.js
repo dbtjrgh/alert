@@ -2904,12 +2904,11 @@ body.rune #fr{animation-name:fr}
     fillPopupScreens(false);
     if (AUTOSTART) {
       log('바로가기로 열었어요. 화면 공유를 바로 시작해요.');
-      // 누워서 노트북(큰 알림 창 꺼짐): 알리미 창을 처음 클릭하면 작은 상태창(항상 위, 알림 때 번쩍)을 열어요.
-      // 크롬이 이 창은 클릭 없이 못 열게 해서 하루 한 번 클릭이 필요해요.
-      if (!(S.alerts.popup && S.alerts.popup.enabled)) {
-        log('알리미 창을 한 번 클릭하면 작은 상태창이 열려요 (메이플 위에 떠서 알림 때 번쩍여요)');
-        document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
-      }
+      // 알리미 창을 처음 클릭하면 작은 상태창(항상 맨 위, 알림 때 번쩍)을 열어요. 크롬이 이 창은 클릭 없이 못 열게 해서 하루 한 번 클릭.
+      // 누워서 노트북: 메이플 위에 떠요. 책상 메인 컴: 큰 알림 창은 '지금 쓰고 있는 창' 뒤에 깔릴 수 있어서(윈도우 규칙, 시험함)
+      // 항상 맨 위인 이 창을 서브 모니터 구석에 같이 두면 어떤 창을 쓰고 있어도 보여요.
+      log('알리미 창을 한 번 클릭하면 작은 상태창이 열려요 (항상 맨 위에 떠서 알림 때 번쩍여요)');
+      document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
     } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
   }
