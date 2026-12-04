@@ -1,0 +1,6 @@
+{
+  "version": 2,
+  "note": "Claude 가 ZIP 을 보고 정한 아는 화면. label: inventory·auction·event·menu·npc·worldmap·shop·quest·ui = 저장 안 하고 넘어감, lie = 거탐 알림. ex = 알리미가 저장한 사진의 meta.sig (box: 32x18 칸 상자, rgb: 그 안 64x36 칸 색). tools/known_add.ps1 로 추가",
+  "updated": "2026-12-05",
+  "screens": []
+}

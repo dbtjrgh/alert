@@ -2575,7 +2575,7 @@ body.rune #fr{animation-name:fr}
   const ODD = { W: 32, H: 18, EVERY: 2000, MEM: 600, ADD: 10, DIFF: 30, MIN: 40, MAP: 0.6, KEEP: 12, HOLD: 2, GAP: 30000, MAX: 200, WARM: 30000, MAPWARM: 20000, DELAY: 10000 };
   const odd = { last: 0, mem: [], queue: [], prev: null, stab: null, streak: 0, lastSave: 0, saved: 0, warmUntil: 0, mid: null, midx: null, cv: null, cx: null, startedAt: 0, dbg: [] };
   function oddRemember(fp) { odd.mem.push(fp); if (odd.mem.length > ODD.MEM) odd.mem.shift(); }
-  window.__maOdd = () => ({ on: !!(S.collect && S.collect.odd), mem: odd.mem.length, saved: odd.saved, streak: odd.streak, recent: odd.dbg.slice(-12) });
+  window.__maOdd = () => ({ on: !!(S.collect && S.collect.odd), mem: odd.mem.length, saved: odd.saved, streak: odd.streak, recent: odd.dbg.slice(-12), known: { skip: known.skip.length, lie: known.lie.length, local: known.local.map((c) => ({ id: c.id, saved: c.saved, n: c.n, ex: c.rt.length })), skips: known.skips } });
   function oddFp() {
     if (!odd.cv) {
       odd.mid = document.createElement('canvas'); odd.mid.width = 256; odd.mid.height = 144;
@@ -2591,8 +2591,162 @@ body.rune #fr{animation-name:fr}
     for (let i = 0; i < fp.length; i++) fp[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
     return fp;
   }
+  // ───────────── 아는 화면 (사용자 12-05: "인벤·경매장·이벤트는 점점 넘어가고, 처음 보는 거탐은 학습") ─────────────
+  // '처음 보는 화면' 후보가 나오면 그 창 부분의 생김새를 짧게 적어 둬요(서명): 32×18 칸 중 바뀐 가장 큰 덩어리의 상자 +
+  // 그 상자 안을 화면 64×36 칸 평균 색으로. 두 서명은 '상자가 겹치는 정도'(IoU)와, 겹친 칸들 중 색이 거의 같은(RGB 차이 30 미만)
+  // 칸의 비율로 비교해요. 창 안 내용(아이템·글자)이 바뀌어도 창 틀·제목줄·바탕이 같으면 닮게 나와요.
+  // 기준은 12-05 합성 시험(실제 사냥 배경 6장 × 인벤토리·경매장·이벤트·거탐 2종, 덩어리 일부만 잡힌 경우 포함)으로 정했어요:
+  // 같은 종류 0.73~1.00(인벤토리는 아이템을 매번 무작위로 바꾸면 0.2~1.0), 거탐 창 vs 다른 창 0.28 이하.
+  // 그래서 넘어가기는 0.5 이상(0.4 로 했더니 처음 본 경매장을 이벤트 창으로 보고 넘어감 0.43 — 처음 보는 화면은 놓치지 않는 게 우선),
+  // 학습한 거탐 알림은 0.65 이상 + 상자 겹침 0.6 이상일 때만 (시험: 다른 판의 같은 유형 0.82 로 울림, 거탐 AI 는 0.01).
+  // 예시가 쌓일수록(Claude 가 ZIP 볼 때마다) 넘어가는 화면이 늘어나요.
+  // ① Claude 가 ZIP 을 보고 "인벤토리·경매장·이벤트…"라고 정해 준 화면은 사이트의 known_screens.json 으로 내려와서
+  //    다음부터 저장하지 않고 넘어가요. ② Claude 가 "거탐(새 유형)"이라고 정해 준 화면은 다음부터 거탐 알림을 울려요
+  //    (AI 모델이 아직 못 잡는 새 유형도 모델 재학습 없이 잡게). ③ 아직 안 정해진 화면도 비슷한 게 2장 모이면 더는 안 찍어요.
+  // 거탐 AI 점수가 조금이라도 높으면(기준의 60% 이상) 아는 화면이어도 넘어가지 않아요. 넘어가기는 자료 모으기에만 쓰고
+  // 거탐 AI 알림은 건드리지 않아요.
+  const KN = { GW: 64, GH: 36, T: 30, IOU: 0.5, C: 0.5, LIE_IOU: 0.6, LIE_C: 0.65, MINN: 24, KEEP: 2, LOCAL: 120, EX: 3, LOGGAP: 600000, MINCELLS: 6 };
+  const KN_NAMES = { inventory: '인벤토리', auction: '경매장', event: '이벤트·공지', menu: '메뉴·설정 창', npc: 'NPC 대화', worldmap: '월드맵', shop: '상점', quest: '퀘스트 창', ui: '게임 창', lie: '거탐(학습한 유형)' };
+  const b64e = (u8) => { let s = ''; for (let i = 0; i < u8.length; i++) s += String.fromCharCode(u8[i]); return btoa(s); };
+  const b64d = (s) => { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; };
+  // 서명: box = [c0, r0, c1, r1] (32×18 칸 번호, 끝 칸 포함), rgb = 그 상자 안 64×36 칸 색 (행 순서, 칸마다 R,G,B)
+  function decEx(x) {
+    try {
+      const b = x.box;
+      if (!Array.isArray(b) || b.length !== 4 || !(b[0] >= 0 && b[1] >= 0 && b[2] >= b[0] && b[3] >= b[1] && b[2] < ODD.W && b[3] < ODD.H)) return null;
+      const rgb = b64d(x.rgb);
+      const w = (b[2] - b[0] + 1) * 2, h = (b[3] - b[1] + 1) * 2;
+      return rgb.length === w * h * 3 ? { box: b.slice(), rgb, w, h } : null;
+    } catch (e) { return null; }
+  }
+  const encEx = (x) => ({ box: x.box.slice(), rgb: b64e(x.rgb) });
+  const known = { skip: [], lie: [], local: [], skips: 0, lastLog: new Map(), cv: null, cx: null, loaded: false };
+  function loadLocalKnown() {
+    const raw = store.get('ma.oddSeen', []);
+    known.local = (Array.isArray(raw) ? raw : []).map((c) => ({ ...c, rt: (Array.isArray(c.ex) ? c.ex : []).map(decEx).filter(Boolean) })).filter((c) => c.rt.length);
+  }
+  function saveLocalKnown() {
+    if (known.local.length > KN.LOCAL) { known.local.sort((a, b) => (b.t || 0) - (a.t || 0)); known.local.length = KN.LOCAL; }
+    store.set('ma.oddSeen', known.local.map(({ rt, ...c }) => c));
+  }
+  async function loadKnown() {
+    loadLocalKnown();
+    if (location.protocol !== 'file:') {
+      try {
+        const r = await fetch('known_screens.json', { cache: 'no-cache' });
+        if (r.ok) {
+          const j = await r.json();
+          const list = (Array.isArray(j.screens) ? j.screens : []).map((e) => ({ id: String(e.id || ''), label: String(e.label || 'ui'), name: e.name || KN_NAMES[e.label] || String(e.label || '게임 창'), rt: (Array.isArray(e.ex) ? e.ex : []).map(decEx).filter(Boolean) })).filter((e) => e.rt.length);
+          known.lie = list.filter((e) => e.label === 'lie');
+          known.skip = list.filter((e) => e.label !== 'lie');
+          if (list.length) log(`아는 화면을 불러왔어요: 넘어갈 화면 ${known.skip.length}종류, 학습한 거탐 유형 ${known.lie.length}종류 (Claude 가 정한 것)`);
+        }
+      } catch (e) { /* 파일이 없어도 돼요 */ }
+    }
+    known.loaded = true;
+    updKnownState();
+  }
+  function updKnownState() {
+    const el = $('knownState');
+    if (el) el.textContent = `아는 화면: 넘어갈 화면 ${known.skip.length}종류 · 학습한 거탐 유형 ${known.lie.length}종류 (Claude 가 정함) · 이 크롬에서 묶은 비슷한 화면 ${known.local.length}묶음 · 이번에 넘어간 화면 ${known.skips}번`;
+  }
+  function knownSkipped(key, msg) {
+    known.skips++;
+    const t = Date.now();
+    if (t - (known.lastLog.get(key) || 0) >= KN.LOGGAP) { known.lastLog.set(key, t); log(msg); }
+    updKnownState();
+  }
+  // 지금 '평소와 다르게 그대로인 칸'들 중 가장 큰 덩어리의 서명 (멀리 떨어진 이펙트 칸은 빼요)
+  function oddSig(fp, best) {
+    const W = ODD.W, H = ODD.H, n = W * H;
+    const on = new Uint8Array(n);
+    for (let i = 0; i < n; i++) on[i] = odd.stab[i] >= ODD.HOLD && Math.abs(fp[i] - best[i]) > ODD.DIFF ? 1 : 0;
+    const comp = new Int16Array(n).fill(-1);
+    const stack = [];
+    let bestC = -1, bestN = 0;
+    for (let s0 = 0, c = 0; s0 < n; s0++) {
+      if (!on[s0] || comp[s0] >= 0) continue;
+      let cnt = 0;
+      stack.length = 0; stack.push(s0); comp[s0] = c;
+      while (stack.length) {
+        const q = stack.pop(); cnt++;
+        const x = q % W, y = (q / W) | 0;
+        if (x > 0 && on[q - 1] && comp[q - 1] < 0) { comp[q - 1] = c; stack.push(q - 1); }
+        if (x < W - 1 && on[q + 1] && comp[q + 1] < 0) { comp[q + 1] = c; stack.push(q + 1); }
+        if (y > 0 && on[q - W] && comp[q - W] < 0) { comp[q - W] = c; stack.push(q - W); }
+        if (y < H - 1 && on[q + W] && comp[q + W] < 0) { comp[q + W] = c; stack.push(q + W); }
+      }
+      if (cnt > bestN) { bestN = cnt; bestC = c; }
+      c++;
+    }
+    if (bestN < KN.MINCELLS) return null;
+    let x0 = W, y0 = H, x1 = 0, y1 = 0;
+    for (let i = 0; i < n; i++) {
+      if (comp[i] !== bestC) continue;
+      const x = i % W, y = (i / W) | 0;
+      if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+    }
+    if (!known.cv) {
+      known.cv = document.createElement('canvas'); known.cv.width = KN.GW; known.cv.height = KN.GH;
+      known.cx = known.cv.getContext('2d', { willReadFrequently: true }); known.cx.imageSmoothingQuality = 'high';
+    }
+    known.cx.drawImage(odd.mid, 0, 0, KN.GW, KN.GH); // oddFp 가 방금 그린 지금 화면 (256×144) → 64×36 칸 평균 색
+    const d = known.cx.getImageData(0, 0, KN.GW, KN.GH).data;
+    const gx0 = x0 * 2, gy0 = y0 * 2, w = (x1 - x0 + 1) * 2, h = (y1 - y0 + 1) * 2;
+    const rgb = new Uint8Array(w * h * 3);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const s = ((gy0 + y) * KN.GW + gx0 + x) * 4, o = (y * w + x) * 3;
+      rgb[o] = d[s]; rgb[o + 1] = d[s + 1]; rgb[o + 2] = d[s + 2];
+    }
+    return { box: [x0, y0, x1, y1], rgb, w, h, cells: bestN };
+  }
+  function boxIou(a, b) {
+    const ix = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]) + 1), iy = Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]) + 1);
+    const i = ix * iy;
+    return i / ((a[2] - a[0] + 1) * (a[3] - a[1] + 1) + (b[2] - b[0] + 1) * (b[3] - b[1] + 1) - i);
+  }
+  // 두 상자가 겹친 칸들 중 색이 거의 같은 칸의 비율 (겹친 칸이 너무 적으면 -1).
+  // 상자는 32×18 칸에 맞춰 잡혀서 가장자리에 창 뒤 배경이 조금 섞여요 → 가장자리 한 줄(64×36 칸)은 빼고 비교해요
+  // (시험: 배경을 반전시켜도 같은 창끼리 0.73 이상 유지, 다른 창과는 0.28 이하).
+  function colorSim(a, b) {
+    let X0 = Math.max(a.box[0], b.box[0]) * 2, Y0 = Math.max(a.box[1], b.box[1]) * 2;
+    let X1 = (Math.min(a.box[2], b.box[2]) + 1) * 2, Y1 = (Math.min(a.box[3], b.box[3]) + 1) * 2;
+    if (X1 - X0 > 3) { X0++; X1--; }
+    if (Y1 - Y0 > 3) { Y0++; Y1--; }
+    const T2 = KN.T * KN.T;
+    let ok = 0, n = 0;
+    for (let y = Y0; y < Y1; y++) for (let x = X0; x < X1; x++) {
+      const ia = ((y - a.box[1] * 2) * a.w + (x - a.box[0] * 2)) * 3, ib = ((y - b.box[1] * 2) * b.w + (x - b.box[0] * 2)) * 3;
+      const dr = a.rgb[ia] - b.rgb[ib], dg = a.rgb[ia + 1] - b.rgb[ib + 1], db = a.rgb[ia + 2] - b.rgb[ib + 2];
+      n++; if (dr * dr + dg * dg + db * db < T2) ok++;
+    }
+    return n >= KN.MINN ? ok / n : -1;
+  }
+  function knownFind(sig, list, iouMin, cMin) {
+    let hit = null;
+    for (const e of list) for (const x of e.rt) {
+      const j = boxIou(sig.box, x.box);
+      if (j < iouMin) continue;
+      const c = colorSim(sig, x);
+      if (c < cMin) continue;
+      if (!hit || c + j > hit.c + hit.j) hit = { e, j, c };
+    }
+    return hit;
+  }
+  const sigMeta = (sig) => (sig ? { ...encEx(sig), cells: sig.cells } : null);
+  // Claude 가 '거탐(새 유형)'이라고 정해 준 화면과 닮았으면 거탐 알림 (AI 모델이 이미 울리고 있으면 안 겹치게)
+  function learnedLie(k, sig) {
+    if (!S.lie.enabled || yolo.active) return false;
+    if (src.startedAt && Date.now() - src.startedAt < LIE_GRACE_MS) return false;
+    const sample = () => saveSample('frame', 'lie_detected', frameBlob(), { learned: k.e.id, j: +k.j.toFixed(2), c: +k.c.toFixed(2), sig: sigMeta(sig), w: src.w, h: src.h, best: yolo.last ? yolo.last.best : null });
+    const ok = fireAlert('lie', 'lie', `거짓말 탐지기가 떴어요! (학습한 화면: ${k.e.name})`, { feedback: 'lie', sample, boxes: [], fw: src.w, fh: src.h });
+    if (ok) saveShotFile('lie', []);
+    return ok;
+  }
+
   function checkOdd(now) {
-    if (!S.collect.odd || src.mode !== 'share' || !src.w) return;
+    // 학습한 거탐 유형이 있으면 '처음 보는 화면' 저장을 꺼 둬도 화면 비교는 계속해요 (알림용)
+    if ((!S.collect.odd && !known.lie.length) || src.mode !== 'share' || !src.w) return;
     if (now - odd.last < ODD.EVERY) return;
     odd.last = now;
     if (odd.startedAt !== src.startedAt) { odd.startedAt = src.startedAt; odd.mem = []; odd.queue = []; odd.prev = null; odd.stab = null; odd.streak = 0; odd.warmUntil = now + ODD.WARM; }
@@ -2623,12 +2777,58 @@ body.rune #fr{animation-name:fr}
     if (odd.dbg.length > 50) odd.dbg.shift();
     odd.prev = fp;
     odd.streak = cand ? odd.streak + 1 : 0;
-    if (cand && odd.streak >= 2 && now - odd.lastSave >= ODD.GAP && odd.saved < ODD.MAX) {
-      odd.lastSave = now; odd.saved++; odd.streak = 0;
-      saveSample('frame', 'odd_screen', frameBlob(), { ...cand, w: src.w, h: src.h, best: yolo.last ? yolo.last.best : null, src: src.kind || 'screen' });
-      log(`처음 보는 화면을 한 장 저장했어요 (그대로인 다른 칸 ${cand.held}개, 이번에 ${odd.saved}장째)`);
-      oddRemember(fp); // 저장한 장면은 바로 기억 (같은 장면 다시 안 찍게)
-      return;
+    if (cand && odd.streak >= 2) {
+      const sig = oddSig(fp, best);
+      const yb = yolo.last ? yolo.last.best : 0;
+      const risky = yb >= S.lie.threshold * 0.6; // 거탐 AI 가 조금이라도 의심하면 넘어가지 않아요
+      let lc = null;
+      if (sig) {
+        // ② 학습한 거탐 유형 → 알림
+        const lh = known.lie.length ? knownFind(sig, known.lie, KN.LIE_IOU, KN.LIE_C) : null;
+        if (lh) {
+          odd.dbg.push(`learned ${lh.e.id} ${lh.j.toFixed(2)}/${lh.c.toFixed(2)}`);
+          learnedLie(lh, sig);
+          odd.streak = 0; oddRemember(fp);
+          return;
+        }
+        if (!S.collect.odd) { odd.queue.push({ t: now, fp, add: !best || bestBig >= ODD.ADD }); return; }
+        lc = knownFind(sig, known.local, KN.IOU, KN.C);
+        if (!risky) {
+          // ① Claude 가 정해 준 아는 화면 → 저장 안 하고 넘어가요
+          const sk = known.skip.length ? knownFind(sig, known.skip, KN.IOU, KN.C) : null;
+          if (sk) {
+            odd.dbg.push(`known ${sk.e.label} ${sk.j.toFixed(2)}/${sk.c.toFixed(2)}`);
+            knownSkipped('k:' + sk.e.label, `아는 화면(${sk.e.name})이라 저장하지 않고 넘어갔어요`);
+            odd.streak = 0; oddRemember(fp);
+            return;
+          }
+          // ③ 아직 안 정해진 화면: 비슷한 게 이미 2장 모였으면 넘어가요
+          if (lc && lc.e.saved >= KN.KEEP) {
+            lc.e.n = (lc.e.n || 0) + 1; lc.e.t = Date.now();
+            if (lc.e.rt.length < KN.EX && lc.c < 0.85) { lc.e.rt.push({ box: sig.box, rgb: sig.rgb, w: sig.w, h: sig.h }); lc.e.ex.push(encEx(sig)); }
+            saveLocalKnown();
+            odd.dbg.push(`dup ${lc.e.id} ${lc.j.toFixed(2)}/${lc.c.toFixed(2)}`);
+            knownSkipped('dup', `비슷한 화면을 이미 ${lc.e.saved}장 모아서 넘어갔어요 (Claude 가 ZIP 을 보면 정해져요)`);
+            odd.streak = 0; oddRemember(fp);
+            return;
+          }
+        }
+      } else if (!S.collect.odd) { odd.queue.push({ t: now, fp, add: !best || bestBig >= ODD.ADD }); return; }
+      if (now - odd.lastSave >= ODD.GAP && odd.saved < ODD.MAX) {
+        odd.lastSave = now; odd.saved++; odd.streak = 0;
+        let cl = lc ? lc.e : null;
+        if (sig) {
+          if (!cl) { cl = { id: 'c' + Date.now().toString(36), ex: [], rt: [], saved: 0, n: 0, t: 0 }; known.local.push(cl); }
+          if (cl.rt.length < KN.EX && (!lc || lc.c < 0.85)) { cl.rt.push({ box: sig.box, rgb: sig.rgb, w: sig.w, h: sig.h }); cl.ex.push(encEx(sig)); }
+          cl.saved++; cl.n = (cl.n || 0) + 1; cl.t = Date.now();
+          saveLocalKnown();
+        }
+        saveSample('frame', 'odd_screen', frameBlob(), { ...cand, w: src.w, h: src.h, best: yb, src: src.kind || 'screen', sig: sigMeta(sig), cluster: cl ? cl.id : null });
+        log(`처음 보는 화면을 한 장 저장했어요 (그대로인 다른 칸 ${cand.held}개, 이번에 ${odd.saved}장째${cl && cl.saved > 1 ? `, 비슷한 화면 ${cl.saved}장째` : ''})`);
+        oddRemember(fp); // 저장한 장면은 바로 기억 (같은 장면 다시 안 찍게)
+        updKnownState();
+        return;
+      }
     }
     odd.queue.push({ t: now, fp, add: !best || bestBig >= ODD.ADD }); // 비슷한 그림이 이미 있으면 기억에 안 더해요
   }
@@ -2862,7 +3062,7 @@ body.rune #fr{animation-name:fr}
     if ($('btnExportNew')) $('btnExportNew').onclick = () => exportZip(true);
     $('btnClearData').onclick = async () => {
       if (!confirm('모은 학습 데이터를 모두 지울까요? 되돌릴 수 없어요.')) return;
-      try { await DB.clear(); $('dataState').textContent = '모두 지웠어요'; refreshCounts(); } catch (e) { $('dataState').textContent = `지우기 실패: ${e && e.message}`; }
+      try { await DB.clear(); known.local = []; saveLocalKnown(); updKnownState(); $('dataState').textContent = '모두 지웠어요 (이 크롬에서 묶은 비슷한 화면 기록도)'; refreshCounts(); } catch (e) { $('dataState').textContent = `지우기 실패: ${e && e.message}`; }
     };
     $('btnExportCfg').onclick = exportCfg;
     $('btnImportCfg').onclick = () => { $('fileCfg').value = ''; $('fileCfg').click(); };
@@ -2896,6 +3096,7 @@ body.rune #fr{animation-name:fr}
     drawMmZoom();
     drawPreview();
     refreshCounts();
+    loadKnown();
     makeTrainer('janusLearn', 'janus', () => S.janus, '야누스 숫자', '1:17');
     makeTrainer('expLearn', 'exp', () => S.exp, '경험치 글자', '12.345%');
     updExp(Date.now());
