@@ -67,7 +67,14 @@
       // 다른 모니터에 큰 알림 창 (책상 = 메인 컴 서브 모니터용, 사용자 12-01). 노트북 하나로 할 땐 꺼 둬요(게임을 가려요)
       popup: { enabled: false, screen: '' },
     },
-    collect: { auto: false, everySec: 30, odd: true }, // odd: 처음 보는 화면 자동 저장 (사용자 11-29)
+    collect: {
+      auto: false, everySec: 30, odd: true, // odd: 처음 보는 화면 자동 저장 (사용자 11-29)
+      // 모으는 곳으로 보내기 (사용자 12-05): 거탐 알림·처음 보는 화면의 창 부분만 클라우드플레어 '받는 곳'으로. 친구 코드가 있어야 받아 줘요
+      share: { enabled: false, url: 'https://alert-inbox.escape-notebook.workers.dev/up', code: '' },
+    },
+    // 방송 부분만 보기 (사용자 12-05, 책상 방식): 웹 디스코드 탭을 볼 때 그 안의 방송 화면만 잘라 보면 노트북과 같은 좌표가 돼요.
+    // auto = 탭 공유일 때만, on = 늘, off = 안 함
+    stream: { crop: 'auto' },
     timers: [
       { id: 't1', name: '재획비', minutes: 30, repeat: false, warn: true },
       { id: 't2', name: '경험치 쿠폰', minutes: 30, repeat: false, warn: true },
@@ -106,28 +113,179 @@
   const fctx = fc.getContext('2d', { willReadFrequently: true });
 
   // 최신 프레임을 fc에 동기로 그려요. 새 프레임이 없으면 아무것도 안 해요.
+  // 방송 부분만 보기(crop.rect)가 정해져 있으면 그 부분만 fc 에 그려서, 뒤의 모든 감지가 '게임 화면'만 보게 해요.
   function grabFrame() {
     if (src.mode === 'share') {
+      let img = null, w = 0, h = 0;
       if (src.frame) {
         if (src.seq === src.drawnSeq) return;
-        const f = src.frame;
-        let w, h;
-        try { w = f.displayWidth; h = f.displayHeight; } catch (e) { return; }
-        if (!w || !h) return;
-        if (fc.width !== w || fc.height !== h) { fc.width = w; fc.height = h; }
-        try { fctx.drawImage(f, 0, 0, w, h); } catch (e) { return; }
-        src.w = w; src.h = h; src.drawnSeq = src.seq;
+        img = src.frame;
+        try { w = img.displayWidth; h = img.displayHeight; } catch (e) { return; }
       } else if (src.video && src.video.readyState >= 2) {
-        const v = src.video;
-        const w = v.videoWidth, h = v.videoHeight;
-        if (!w || !h) return;
-        if (fc.width !== w || fc.height !== h) { fc.width = w; fc.height = h; }
-        fctx.drawImage(v, 0, 0, w, h);
-        src.w = w; src.h = h;
-        if (v.currentTime !== src._vt) { src._vt = v.currentTime; src.lastFrameAt = Date.now(); src.seq++; }
-        src.drawnSeq = src.seq;
+        img = src.video; w = img.videoWidth; h = img.videoHeight;
+        if (img.currentTime !== src._vt) { src._vt = img.currentTime; src.lastFrameAt = Date.now(); src.seq++; }
       }
+      if (!img || !w || !h) return;
+      src.fullW = w; src.fullH = h;
+      cropSample(img, w, h);
+      const r = crop.rect && crop.rect.fw === w && crop.rect.fh === h ? crop.rect : null;
+      const cw = r ? r.w : w, ch = r ? r.h : h;
+      if (fc.width !== cw || fc.height !== ch) { fc.width = cw; fc.height = ch; }
+      try {
+        if (r) fctx.drawImage(img, r.x, r.y, r.w, r.h, 0, 0, cw, ch);
+        else fctx.drawImage(img, 0, 0, w, h);
+      } catch (e) { return; }
+      src.w = cw; src.h = ch; src.drawnSeq = src.seq;
     }
+  }
+
+  // ───────────── 방송 부분만 보기 (사용자 12-05: "방송 영역 자동 맞추기") ─────────────
+  // 메인 컴은 웹 디스코드 탭 전체를 받아요. 그 안에서 방송(게임 화면)은 일부분이고, 디스코드 창 배치(채팅창 열기 등)에 따라
+  // 자리·크기가 바뀌어요. 그래서 ① 0.5초마다 탭을 160×90 으로 줄여 '계속 움직이는 곳'(게임은 이펙트·몬스터로 늘 움직이고
+  // 디스코드 화면은 거의 그대로)을 세고, ② 8초마다 그 덩어리를 480×270 에서 가장자리까지 넓혀 '한 줄이 고른 색'(검은 테두리·
+  // 디스코드 바탕)을 만나면 멈춰 상자를 정하고, ③ 16:9 에 가까우면 16:9 로 맞춰요. 두 번 연속 같은 자리면 적용하고, 자리가 바뀌면
+  // 감지기를 새로 시작해요. 이렇게 자른 화면은 노트북 화면과 같은 비율이라, 노트북에서 맞춘 미니맵 영역이 그대로 맞아요.
+  // 노트북(전체 화면 공유)에서는 'auto' 면 안 써요 — 탭 공유(displaySurface 'browser')일 때만.
+  const CROP = { EVERY: 500, DW: 160, DH: 90, EW: 480, EH: 270, DECIDE: 8000, MOVE: 14, MINFRAC: 0.12, STEP: 4 };
+  const crop = { rect: null, cand: null, cnt: null, prev: null, n: 0, lastSample: 0, lastDecide: 0, sv: null, sx: null, ev: null, ex: null, why: '' };
+  function cropWanted() {
+    const m = (S.stream && S.stream.crop) || 'auto';
+    if (m === 'off' || src.kind === 'cam') return false;
+    if (m === 'on') return true;
+    let surf = '';
+    try { surf = (src.track && src.track.getSettings && src.track.getSettings().displaySurface) || ''; } catch (e) { surf = ''; }
+    return surf === 'browser';
+  }
+  function cropReset() { crop.rect = null; crop.cand = null; crop.cnt = null; crop.prev = null; crop.n = 0; crop.lastSample = 0; crop.lastDecide = 0; crop.why = ''; crop.edge = null; }
+  window.__maCrop = () => ({ wanted: cropWanted(), rect: crop.rect, cand: crop.cand, why: crop.why, n: crop.n, full: [src.fullW || 0, src.fullH || 0], seen: [src.w, src.h] });
+  function cropSample(img, w, h) {
+    if (!cropWanted()) { if (crop.rect) { crop.rect = null; log('방송 부분만 보기를 껐어요 (탭 전체를 봐요)'); resetDetectors(); } return; }
+    const now = Date.now();
+    if (now - crop.lastSample < CROP.EVERY) return;
+    crop.lastSample = now;
+    if (!crop.sv) {
+      crop.sv = document.createElement('canvas'); crop.sv.width = CROP.DW; crop.sv.height = CROP.DH;
+      crop.sx = crop.sv.getContext('2d', { willReadFrequently: true });
+      crop.ev = document.createElement('canvas'); crop.ev.width = CROP.EW; crop.ev.height = CROP.EH;
+      crop.ex = crop.ev.getContext('2d', { willReadFrequently: true });
+    }
+    try { crop.sx.drawImage(img, 0, 0, CROP.DW, CROP.DH); } catch (e) { return; }
+    const d = crop.sx.getImageData(0, 0, CROP.DW, CROP.DH).data, n = CROP.DW * CROP.DH;
+    const g = new Uint8Array(n);
+    for (let i = 0; i < n; i++) g[i] = (d[i * 4] * 77 + d[i * 4 + 1] * 150 + d[i * 4 + 2] * 29) >> 8;
+    if (!crop.cnt) crop.cnt = new Uint16Array(n);
+    if (crop.prev) for (let i = 0; i < n; i++) if (Math.abs(g[i] - crop.prev[i]) > CROP.MOVE) crop.cnt[i]++;
+    crop.prev = g; crop.n++;
+    if (now - crop.lastDecide < CROP.DECIDE || crop.n < 10) return;
+    crop.lastDecide = now;
+    try { crop.ex.drawImage(img, 0, 0, CROP.EW, CROP.EH); } catch (e) { return; }
+    // 이미 자리를 잡았으면, 방송 바깥 테두리(디스코드 화면)가 그대로인 동안은 안 바꿔요.
+    // 게임 화면 가장자리가 검게 비는 순간(맵 끝 등)에 자리를 잘못 좁히는 걸 막아요 (12-05 시험에서 1602→1456 으로 좁아진 적 있음)
+    // 다만 새로 찾은 자리가 지금 자리와 크게 다르면(겹침 75% 미만, 예: 채팅창이 방송 안쪽으로 열림) 그때도 다시 맞춰요.
+    let edgeSame = false;
+    if (crop.rect && crop.rect.fw === w && crop.rect.fh === h && crop.edge) {
+      const now2 = cropEdgeSig(crop.rect, w, h);
+      let diff = 0;
+      for (let i = 0; i < now2.length; i++) diff += Math.abs(now2[i] - crop.edge[i]);
+      diff /= now2.length;
+      crop.why = `바깥 테두리 차이 ${diff.toFixed(1)}`;
+      edgeSame = diff < 14;
+    }
+    const r = cropFind(w, h);
+    crop.cnt.fill(0); crop.n = 0;
+    if (!r) { crop.why = '움직이는 곳을 못 찾음'; return; }
+    if (edgeSame) {
+      const a = crop.rect, ix = Math.max(0, Math.min(a.x + a.w, r.x + r.w) - Math.max(a.x, r.x)), iy = Math.max(0, Math.min(a.y + a.h, r.y + r.h) - Math.max(a.y, r.y));
+      const iou = (ix * iy) / (a.w * a.h + r.w * r.h - ix * iy);
+      if (iou >= 0.75) { crop.cand = null; return; }
+    }
+    const same = (a, b) => a && b && Math.abs(a.x - b.x) <= w * 0.01 && Math.abs(a.y - b.y) <= h * 0.01 && Math.abs(a.w - b.w) <= w * 0.015 && Math.abs(a.h - b.h) <= h * 0.015;
+    if (crop.rect && same(r, crop.rect)) { crop.cand = null; crop.edge = cropEdgeSig(crop.rect, w, h); return; }
+    if (same(r, crop.cand)) {
+      const first = !crop.rect;
+      crop.rect = { ...r, fw: w, fh: h }; crop.cand = null;
+      crop.edge = cropEdgeSig(crop.rect, w, h);
+      log(first ? `방송 화면 자리를 찾았어요: 탭 ${w}×${h} 안의 ${r.w}×${r.h} (그 부분만 봐요)` : `방송 화면 자리가 바뀌어서 다시 맞췄어요: ${r.w}×${r.h}`, 'ok');
+      resetDetectors();
+    } else crop.cand = r;
+  }
+  // 방송 상자 바로 바깥(4~8픽셀 떨어진 곳) 네 변을 따라 24점씩 밝기 (480×270 그림 기준). 디스코드 배치가 바뀌면 크게 달라져요
+  function cropEdgeSig(r, fw, fh) {
+    const EW = CROP.EW, EH = CROP.EH, ed = crop.ex.getImageData(0, 0, EW, EH).data;
+    const g = (x, y) => { x = Math.max(0, Math.min(EW - 1, Math.round(x))); y = Math.max(0, Math.min(EH - 1, Math.round(y))); const i = (y * EW + x) * 4; return (ed[i] * 77 + ed[i + 1] * 150 + ed[i + 2] * 29) >> 8; };
+    const L = r.x * EW / fw, T = r.y * EH / fh, R = (r.x + r.w) * EW / fw, B = (r.y + r.h) * EH / fh, out = [];
+    for (const off of [2, 4]) for (let i = 0; i < 24; i++) {
+      const tx = L + (R - L) * (i + 0.5) / 24, ty = T + (B - T) * (i + 0.5) / 24;
+      out.push(g(tx, T - off), g(tx, B + off), g(L - off, ty), g(R + off, ty));
+    }
+    return out;
+  }
+  // 움직임 덩어리 → 고른 색 줄까지 넓히기 → 16:9 맞추기. 결과는 원본(탭) 픽셀 좌표
+  function cropFind(fw, fh) {
+    const W = CROP.DW, H = CROP.DH, n = W * H, need = Math.max(2, Math.round(crop.n * 0.15));
+    const on = new Uint8Array(n);
+    for (let i = 0; i < n; i++) on[i] = crop.cnt[i] >= need ? 1 : 0;
+    // 가장 큰 덩어리 (8방향 이웃, 작은 틈은 메우려고 한 칸 넓혀서 셈)
+    const dil = new Uint8Array(n);
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      if (!on[y * W + x]) continue;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const xx = x + dx, yy = y + dy; if (xx >= 0 && yy >= 0 && xx < W && yy < H) dil[yy * W + xx] = 1; }
+    }
+    const comp = new Int32Array(n).fill(-1), st = [];
+    let best = -1, bestN = 0, bb = null;
+    for (let s = 0, c = 0; s < n; s++) {
+      if (!dil[s] || comp[s] >= 0) continue;
+      let cnt = 0, x0 = W, y0 = H, x1 = 0, y1 = 0;
+      st.length = 0; st.push(s); comp[s] = c;
+      while (st.length) {
+        const q = st.pop(), x = q % W, y = (q / W) | 0; cnt += on[q];
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        for (const nq of [q - 1, q + 1, q - W, q + W]) {
+          if (nq < 0 || nq >= n || comp[nq] >= 0 || !dil[nq]) continue;
+          if ((nq === q - 1 && x === 0) || (nq === q + 1 && x === W - 1)) continue;
+          comp[nq] = c; st.push(nq);
+        }
+      }
+      if (cnt > bestN) { bestN = cnt; best = c; bb = { x0, y0, x1, y1 }; }
+      c++;
+    }
+    if (!bb || bestN < n * 0.01) return null;
+    // 480×270 에서 가장자리 다듬기
+    const EW = CROP.EW, EH = CROP.EH, k = EW / W;
+    const ed = crop.ex.getImageData(0, 0, EW, EH).data;
+    const gray = (x, y) => { const i = (y * EW + x) * 4; return (ed[i] * 77 + ed[i + 1] * 150 + ed[i + 2] * 29) >> 8; };
+    const lineFlat = (horiz, at, a, b) => {
+      let s = 0, s2 = 0, m = 0;
+      for (let t = a; t <= b; t += 2) { const v = horiz ? gray(t, at) : gray(at, t); s += v; s2 += v * v; m++; }
+      const mean = s / m, sd = Math.sqrt(Math.max(0, s2 / m - mean * mean));
+      return sd < 6;
+    };
+    let L = Math.max(0, Math.floor(bb.x0 * k)), T = Math.max(0, Math.floor(bb.y0 * k)), R = Math.min(EW - 1, Math.ceil((bb.x1 + 1) * k) - 1), B = Math.min(EH - 1, Math.ceil((bb.y1 + 1) * k) - 1);
+    // 밖으로: 고른 줄을 만날 때까지 (최대 화면의 20%)
+    for (let i = 0; i < EW * 0.2 && L > 0 && !lineFlat(false, L - 1, T, B); i++) L--;
+    for (let i = 0; i < EW * 0.2 && R < EW - 1 && !lineFlat(false, R + 1, T, B); i++) R++;
+    for (let i = 0; i < EH * 0.2 && T > 0 && !lineFlat(true, T - 1, L, R); i++) T--;
+    for (let i = 0; i < EH * 0.2 && B < EH - 1 && !lineFlat(true, B + 1, L, R); i++) B++;
+    // 안으로: 가장자리 줄 자체가 고른 색(검은 테두리)이면 걷어내요 — 덩어리를 한 칸 넓힌 만큼(4줄)까지만 (게임 속 검은 곳을 깎지 않게)
+    for (let i = 0; i < 4 && R - L > 20 && lineFlat(false, L, T, B); i++) L++;
+    for (let i = 0; i < 4 && R - L > 20 && lineFlat(false, R, T, B); i++) R--;
+    for (let i = 0; i < 4 && B - T > 20 && lineFlat(true, T, L, R); i++) T++;
+    for (let i = 0; i < 4 && B - T > 20 && lineFlat(true, B, L, R); i++) B--;
+    let x = L * fw / EW, y = T * fh / EH, w = (R - L + 1) * fw / EW, h = (B - T + 1) * fh / EH;
+    if (w * h < fw * fh * CROP.MINFRAC) return null;
+    if (w > fw * 0.97 && h > fh * 0.97) return null; // 거의 전부면 자를 필요 없음
+    // 화면 비율 맞추기: 16:10 에 아주 가까우면(±3%) 16:10, 아니면 16:9 에 가까울 때(±12%) 16:9 로 — 가운데 기준으로 '넓혀서'
+    // (덜 잡히는 쪽이 흔해요: 게임 속 검은 곳에서 멈춤. 넓히면 검은 테두리가 조금 섞일 뿐이지만, 좁히면 미니맵이 잘릴 수 있어요)
+    const ar = w / h;
+    const want = Math.abs(ar / 1.6 - 1) < 0.03 ? 1.6 : (Math.abs(ar / (16 / 9) - 1) < 0.12 ? 16 / 9 : 0);
+    if (want) {
+      if (ar < want) { const nw = h * want; x -= (nw - w) / 2; w = nw; } else { const nh = w / want; y -= (nh - h) / 2; h = nh; }
+      if (x < 0) x = 0; if (y < 0) y = 0;
+      if (x + w > fw) x = Math.max(0, fw - w); if (y + h > fh) y = Math.max(0, fh - h);
+    }
+    x = Math.max(0, Math.round(x)); y = Math.max(0, Math.round(y));
+    w = Math.min(fw - x, Math.round(w)); h = Math.min(fh - y, Math.round(h));
+    return { x, y, w, h };
   }
 
   async function readLoop(reader) {
@@ -154,6 +312,7 @@
     if (src.stream) src.stream.getTracks().forEach((t) => { try { t.stop(); } catch (e) { /* 무시 */ } });
     src.stream = null; src.track = null;
     src.mode = 'none'; src.w = 0; src.h = 0; src.seq = 0; src.drawnSeq = -1; src.label = '';
+    cropReset();
     resetDetectors();
   }
 
@@ -223,6 +382,7 @@
     src.label = src.track.label || '';
     src.lastFrameAt = Date.now();
     src.startedAt = Date.now(); // 거탐 알림 잠깐 쉬기(LIE_GRACE_MS)에 써요
+    cropReset();
     src.track.addEventListener('ended', () => {
       if (src.mode !== 'share' || !src.stream || src.stream !== stream) return;
       clearSource();
@@ -372,11 +532,14 @@
   }
 
   async function saveSample(kind, label, blobP, meta) {
+    // 모으는 곳으로 보낼 것이면 지금 화면(fc)에서 바로 잘라 둬요 (조금 뒤엔 화면이 바뀌어요)
+    const sh = kind === 'frame' && SHARE_LABELS.has(label) && !(meta && meta.burst) && shareOn() ? shareGrab(meta) : null;
     try {
       const blob = await blobP;
       if (!blob) return null;
       const id = await DB.add({ ts: Date.now(), kind, label, mime: blob.type, blob, meta: meta || {} });
       refreshCountsSoon();
+      if (sh) shareQueue(sh, id, label, meta);
       return id;
     } catch (e) {
       log(`학습 데이터 저장 실패: ${e && e.message}`, 'warn');
@@ -389,7 +552,101 @@
       if (id == null) return;
       await DB.relabel(id, label);
       refreshCountsSoon();
+      if (share.sent.has(id)) sharePush({ v: 1, kind: 'feedback', uid: shareUid, sid: id, label, ts: Date.now() });
     } catch (e) { log(`라벨 바꾸기 실패: ${e && e.message}`, 'warn'); }
+  }
+
+  // ───────────── 모으는 곳으로 보내기 (사용자 12-05: 친구들 거탐 데이터를 한곳에) ─────────────
+  // 거탐 알림·처음 보는 화면이 저장될 때 그 창 부분만 잘라서(전체 화면은 안 보내요) 클라우드플레어 '받는 곳'으로 보내요.
+  // 보내는 건 이 크롬 페이지가 인터넷으로 보내는 것뿐이에요 (게임 PC 에 다른 프로그램이 생기지 않아요). 친구 코드가 맞아야 받아 줘요.
+  // Claude 가 tools\pull_data.ps1 로 가져가서 아는 화면 등록·모델 학습에 써요. 알림의 맞아요/오알림도 짧게 따라 보내요.
+  const SHARE_LABELS = new Set(['lie_detected', 'odd_screen']);
+  const SHARE = { GAP: 4000, MAXQ: 10, LONG: 640, Q: 0.85, WARNGAP: 600000 };
+  const share = { q: [], busy: false, last: 0, sent: new Map(), warnAt: 0, ok: 0, fail: 0, lastErr: '' };
+  const shareUid = (() => {
+    let u = store.get('ma.uid', '');
+    if (typeof u !== 'string' || !/^[a-z0-9]{8,20}$/.test(u)) { u = (Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4)).replace(/[^a-z0-9]/g, '').slice(0, 16); store.set('ma.uid', u); }
+    return u;
+  })();
+  function shareOn() { const c = S.collect && S.collect.share; return !!(c && c.enabled && c.url && c.code); }
+  // 자를 자리: 거탐 AI 상자들을 합친 상자(+여유 15%), 없으면 '처음 보는 화면' 서명 상자. 둘 다 없으면 안 보내요
+  function shareGrab(meta) {
+    if (src.mode !== 'share' || !src.w) return null;
+    let x0, y0, x1, y1;
+    const bx = meta && Array.isArray(meta.boxes) ? meta.boxes.filter((b) => b && b.w > 0 && b.h > 0) : [];
+    if (bx.length) {
+      x0 = Math.min(...bx.map((b) => b.x)); y0 = Math.min(...bx.map((b) => b.y));
+      x1 = Math.max(...bx.map((b) => b.x + b.w)); y1 = Math.max(...bx.map((b) => b.y + b.h));
+    } else if (meta && meta.sig && Array.isArray(meta.sig.box)) {
+      const b = meta.sig.box;
+      x0 = b[0] / ODD.W * src.w; y0 = b[1] / ODD.H * src.h; x1 = (b[2] + 1) / ODD.W * src.w; y1 = (b[3] + 1) / ODD.H * src.h;
+    } else return null;
+    const mx = (x1 - x0) * 0.15, my = (y1 - y0) * 0.15;
+    x0 = Math.max(0, Math.floor(x0 - mx)); y0 = Math.max(0, Math.floor(y0 - my));
+    x1 = Math.min(src.w, Math.ceil(x1 + mx)); y1 = Math.min(src.h, Math.ceil(y1 + my));
+    const w = x1 - x0, h = y1 - y0;
+    if (w < 16 || h < 16) return null;
+    const k = Math.min(1, SHARE.LONG / Math.max(w, h));
+    const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+    const cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high';
+    cx.drawImage(fc, x0, y0, w, h, 0, 0, c.width, c.height);
+    return { canvas: c, crop: { x: x0, y: y0, w, h }, res: [src.w, src.h], surface: crop.rect ? 'tab-crop' : (src.kind || 'screen') };
+  }
+  async function shareQueue(sh, id, label, meta) {
+    try {
+      const blob = await canvasToBlob(sh.canvas, 'image/jpeg', SHARE.Q);
+      if (!blob) return;
+      const b64 = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = rej; r.readAsDataURL(blob); });
+      const m = meta || {};
+      const keep = {};
+      for (const k of ['best', 'boxes', 'sig', 'learned', 'j', 'c', 'cluster', 'held', 'big', 'w', 'h']) if (m[k] != null) keep[k] = m[k];
+      sharePush({ v: 1, app: 'alert', kind: label === 'odd_screen' ? 'odd' : (m.learned ? 'learned' : 'lie'), label, uid: shareUid, sid: id, ts: Date.now(), res: sh.res, crop: sh.crop, surface: sh.surface, img: b64, meta: keep });
+      share.sent.set(id, true);
+      if (share.sent.size > 500) share.sent.delete(share.sent.keys().next().value);
+    } catch (e) { /* 보내기 실패는 알리미 동작에 영향 없음 */ }
+  }
+  function sharePush(payload) {
+    if (share.q.length >= SHARE.MAXQ) share.q.shift();
+    share.q.push(payload);
+    sharePump();
+  }
+  async function sharePump() {
+    if (share.busy || !share.q.length) return;
+    const wait = SHARE.GAP - (Date.now() - share.last);
+    if (wait > 0) { setTimeout(sharePump, wait + 50); return; }
+    share.busy = true;
+    const p = share.q.shift();
+    const res = await shareSend(p);
+    share.busy = false; share.last = Date.now();
+    if (res.ok) share.ok++;
+    else {
+      share.fail++; share.lastErr = res.err;
+      if (Date.now() - share.warnAt > SHARE.WARNGAP) { share.warnAt = Date.now(); log(`모으는 곳으로 보내지 못했어요 (${res.err}). 알림은 그대로 돼요`, 'warn'); }
+    }
+    updShareStat();
+    if (share.q.length) setTimeout(sharePump, SHARE.GAP);
+  }
+  async function shareSend(p) {
+    const c = S.collect.share;
+    if (!c || !c.url || !c.code) return { ok: false, err: '친구 코드 없음' };
+    try {
+      const r = await fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Code': String(c.code).trim() }, body: JSON.stringify(p), cache: 'no-store' });
+      if (r.ok) return { ok: true };
+      return { ok: false, err: r.status === 403 ? '친구 코드가 맞지 않아요' : r.status === 413 ? '너무 커요' : `받는 곳 응답 ${r.status}` };
+    } catch (e) { return { ok: false, err: '인터넷 연결 확인' }; }
+  }
+  function updShareStat() {
+    const el = $('shareStat');
+    if (!el) return;
+    const c = S.collect.share || {};
+    el.textContent = !c.enabled ? '꺼짐' : !c.code ? '친구 코드를 넣어 주세요' : `보낸 것 ${share.ok}개${share.fail ? ` · 실패 ${share.fail}번 (${share.lastErr})` : ''}`;
+  }
+  async function shareTest() {
+    const el = $('shareStat');
+    if (el) el.textContent = '보내는 중…';
+    const res = await shareSend({ v: 1, app: 'alert', kind: 'test', uid: shareUid, ts: Date.now() });
+    if (el) el.textContent = res.ok ? '보내기 성공 ✓ (모으는 곳과 연결됐어요)' : `실패: ${res.err}`;
+    log(res.ok ? '모으는 곳 연결 시험: 성공' : `모으는 곳 연결 시험: ${res.err}`, res.ok ? 'ok' : 'warn');
   }
 
   let countTimer = null;
@@ -2299,7 +2556,7 @@ body.rune #fr{animation-name:fr}
     if (src.mode === 'none') out.screen = ['idle', '없음'];
     else if (src.mode === 'image') out.screen = ['warn', '스크린샷 시험'];
     else if (Date.now() - src.lastFrameAt > 5000) out.screen = ['warn', '변화 없음'];
-    else out.screen = ['ok', src.w ? `${src.w}×${src.h}` : '받는 중'];
+    else out.screen = ['ok', src.w ? `${src.w}×${src.h}${crop.rect ? ' (방송 부분)' : (cropWanted() ? ' (방송 찾는 중)' : '')}` : '받는 중'];
     return out;
   }
   const CHIP_IDS = { lie: 'chipLie', rune: 'chipRune', user: 'chipUser', screen: 'chipScreen' };
@@ -2918,6 +3175,8 @@ body.rune #fr{animation-name:fr}
     if (p === 'exp.mode') resetExp();
     if (p.startsWith('exp.')) updExp(Date.now());
     if (p === 'janus.enabled' && !v) { jn.endAt = null; jn.ends = []; jn.pending = null; }
+    if (p.startsWith('collect.share')) updShareStat();
+    if (p === 'stream.crop') { cropReset(); resetDetectors(); }
   }
 
   // ───────────────────────── 설정 백업 ─────────────────────────
@@ -2929,7 +3188,37 @@ body.rune #fr{animation-name:fr}
   async function importCfg(file) {
     if (!file) return;
     try {
-      const data = JSON.parse(await file.text());
+      applyCfg(JSON.parse(await file.text()));
+      log('설정을 불러왔어요', 'ok');
+    } catch (e) {
+      log(`설정을 불러오지 못했어요: ${e && e.message}`, 'warn');
+    }
+  }
+  // 바로가기로 처음 열 때 (사용자 12-05: 원클릭 세팅): 주소의 preset=laptop|pc 면 사이트의 기본 설정(presets/…json)을,
+  // code=… 면 친구 코드를 넣어요. 기본 설정은 '아직 아무것도 안 맞춘 크롬'(미니맵 영역 없음)에 처음 한 번만 — 직접 바꾼 설정은 안 덮어요.
+  async function applyLaunchParams() {
+    const q = new URLSearchParams(location.search);
+    const preset = (q.get('preset') || '').trim(), code = (q.get('code') || '').trim().toLowerCase();
+    if (/^(laptop|pc)$/.test(preset)) {
+      let done = '';
+      try { done = localStorage.getItem('ma.preset') || ''; } catch (e) { done = ''; }
+      if (!done && !S.minimap.roi) {
+        try {
+          const r = await fetch(`presets/${preset}.json`, { cache: 'no-cache' });
+          if (!r.ok) throw new Error(String(r.status));
+          applyCfg(await r.json());
+          try { localStorage.setItem('ma.preset', preset); } catch (e) { /* 무시 */ }
+          log(`기본 설정을 넣었어요 (${preset === 'pc' ? 'PC' : '노트북'}용: 미니맵 영역·룬·거탐 기준·소리${preset === 'pc' ? '·서브 모니터 큰 알림 창' : ''})`, 'ok');
+        } catch (e) { log('기본 설정을 받지 못했어요 (인터넷 확인). 다음에 열 때 다시 해요', 'warn'); }
+      }
+    }
+    if (/^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/.test(code) && S.collect.share.code !== code) {
+      S.collect.share.code = code; S.collect.share.enabled = true; saveSettings(); bindAll(); updShareStat();
+      log('친구 코드를 넣었어요 (모으는 곳으로 보내기 켜짐)', 'ok');
+    }
+  }
+  function applyCfg(data) {
+    {
       if (!isPlainObj(data) || !isPlainObj(data.settings)) throw new Error('알리미 설정 파일이 아니에요');
       const oldThreads = S.lie.threads;
       S = deepMerge(clone(DEFAULTS), data.settings);
@@ -2948,11 +3237,8 @@ body.rune #fr{animation-name:fr}
         saveGlyphs();
         for (const t of Object.values(trainers)) t.updKnown();
       }
-      bindAll(); updSwatches(); updIgnoreState(); renderTemplates(); renderTimers(); updRoiTexts(); resetMinimap();
+      bindAll(); updSwatches(); updIgnoreState(); renderTemplates(); renderTimers(); updRoiTexts(); resetMinimap(); updShareStat();
       if (S.lie.threads !== oldThreads) initYolo();
-      log('설정을 불러왔어요', 'ok');
-    } catch (e) {
-      log(`설정을 불러오지 못했어요: ${e && e.message}`, 'warn');
     }
   }
   function resetCfg() {
@@ -3058,6 +3344,7 @@ body.rune #fr{animation-name:fr}
       await sendPhone('system', '시험 전송이에요', makeShot(), true);
     };
 
+    if ($('btnShareTest')) $('btnShareTest').onclick = shareTest;
     $('btnExportZip').onclick = () => exportZip(false);
     if ($('btnExportNew')) $('btnExportNew').onclick = () => exportZip(true);
     $('btnClearData').onclick = async () => {
@@ -3097,6 +3384,8 @@ body.rune #fr{animation-name:fr}
     drawPreview();
     refreshCounts();
     loadKnown();
+    updShareStat();
+    applyLaunchParams();
     makeTrainer('janusLearn', 'janus', () => S.janus, '야누스 숫자', '1:17');
     makeTrainer('expLearn', 'exp', () => S.exp, '경험치 글자', '12.345%');
     updExp(Date.now());

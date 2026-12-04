@@ -1,0 +1,152 @@
+{
+    "app":  "alert",
+    "version":  1,
+    "settings":  {
+                     "scanMs":  250,
+                     "minimap":  {
+                                     "roi":  {
+                                                 "x":  12,
+                                                 "y":  99,
+                                                 "w":  264,
+                                                 "h":  119
+                                             },
+                                     "ref":  {
+                                                 "w":  1920,
+                                                 "h":  1080
+                                             }
+                                 },
+                     "rules":  {
+                                   "rune":  {
+                                                "enabled":  true,
+                                                "color":  [
+                                                              212,
+                                                              109,
+                                                              240
+                                                          ],
+                                                "tol":  18,
+                                                "minArea":  4,
+                                                "maxArea":  120,
+                                                "confirm":  3,
+                                                "clear":  8,
+                                                "verify":  0.55,
+                                                "shape":  false,
+                                                "cnn":  true,
+                                                "cnnThr":  0.5,
+                                                "match":  "color",
+                                                "repeatSec":  60,
+                                                "arriveSec":  20
+                                            },
+                                   "user":  {
+                                                "enabled":  false,
+                                                "color":  [
+                                                              255,
+                                                              0,
+                                                              0
+                                                          ],
+                                                "tol":  40,
+                                                "minArea":  2,
+                                                "maxArea":  60,
+                                                "confirm":  2,
+                                                "clear":  12
+                                            }
+                               },
+                     "lie":  {
+                                 "enabled":  true,
+                                 "threshold":  0.45,
+                                 "interval":  2,
+                                 "size":  800,
+                                 "threads":  2,
+                                 "confirm":  2,
+                                 "roi":  null,
+                                 "ref":  null,
+                                 "model":  "lie_all_int8.onnx",
+                                 "extra":  true
+                             },
+                     "janus":  {
+                                   "enabled":  false,
+                                   "roi":  null,
+                                   "ref":  null,
+                                   "lead":  10
+                               },
+                     "exp":  {
+                                 "enabled":  false,
+                                 "mode":  "bar",
+                                 "roi":  null,
+                                 "ref":  null,
+                                 "everySec":  5
+                             },
+                     "alerts":  {
+                                    "volume":  0.7,
+                                    "tts":  false,
+                                    "notify":  true,
+                                    "loopSec":  3,
+                                    "cooldownSec":  30,
+                                    "discord":  "",
+                                    "tgToken":  "",
+                                    "tgChat":  "",
+                                    "shot":  true,
+                                    "soundSet":  "mine",
+                                    "flash":  true,
+                                    "flashSec":  3,
+                                    "saveShot":  true,
+                                    "phone":  {
+                                                  "lie":  true,
+                                                  "rune":  true,
+                                                  "user":  true,
+                                                  "tpl":  true,
+                                                  "janus":  true,
+                                                  "timer":  false,
+                                                  "system":  true
+                                              },
+                                    "popup":  {
+                                                  "enabled":  true,
+                                                  "screen":  ""
+                                              }
+                                },
+                     "collect":  {
+                                     "auto":  true,
+                                     "everySec":  30
+                                 },
+                     "timers":  [
+                                    {
+                                        "id":  "t1",
+                                        "name":  "재획비",
+                                        "minutes":  30,
+                                        "repeat":  false,
+                                        "warn":  true
+                                    },
+                                    {
+                                        "id":  "t2",
+                                        "name":  "경험치 쿠폰",
+                                        "minutes":  30,
+                                        "repeat":  false,
+                                        "warn":  true
+                                    }
+                                ]
+                 },
+    "templates":  [
+
+                  ],
+    "runeIcon":  {
+                     "dataUrl":  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAsAAAAKCAYAAABi8KSDAAABo0lEQVR4AVSK20uTARyGn+83XWObzA6EidDSOY+tbBVL7WAnuuiiKMpBKWLCqAvpjykI7MBG5EVd1E2QzqVdVJSYmNW3ZSwMhIrc2FxT5n5O73wfXl5eeOTQsS7tD93U8INhDV0Z1Ett1/VOf0S7Wwb0VvdtfTQU0b6+AW1oalXx72ujubaJydgUlr82Du7qYP+OAP6qdvR3GdMTM/gafRwJBJC6Gjeagi+xOF6rj3MNF3HldnJm73k85a18iyVZzSheTz2y8H2BZ/ee03P2Bu2eE9jzLrasOLCtOOn0niJ4spcnd5/ybz6FpH5muHq0hzp7Mw51IcUyjBLr6yxupdbZSPB4L4uJJURVEREMwwDWy6YYhiBiYcOrqHHwOPaQZD5OTjIUZRUtUZRC6adJZuOER+/jqq9A9rS4uRy6QPjVEG/nJsjZ0ixbl8hbs7xJjDH8OsK1wSDV3irE/GFSvt2Cp2M3Zn6KkcQL0vY/RGdfMleYxd1ZjbXSghk3kdHoCNNfP3H4tJ/lyizvfo3zefED7+fHKWz7z4EuH5MzH4mORVkDAAD//5T5FDMAAAAGSURBVAMA3e2gvdixOgEAAAAASUVORK5CYII=",
+                     "w":  11,
+                     "h":  10
+                 },
+    "ignore":  [
+
+               ],
+    "lieIgnore":  [
+                      {
+                          "value":  [
+                                        {
+                                            "x":  -0.000520833333333333,
+                                            "y":  0.887037037037037,
+                                            "w":  0.2328125,
+                                            "h":  0.178703703703704,
+                                            "at":  1795449690387
+                                        }
+                                    ],
+                          "Count":  1
+                      }
+                  ]
+}

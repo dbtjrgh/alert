@@ -134,6 +134,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
       <div id="previewEmpty">위의 <b>화면 공유 시작</b>을 누르세요. 기본은 <b>전체 화면</b>이에요 (게임 창을 따로 고르지 않아요).<br>권장 해상도: 1920×1080</div>
     </div>
     <div class="toolbar">
+      <label title="웹 디스코드 탭을 볼 때(메인 컴) 그 안의 방송 화면만 잘라서 봐요. 노트북과 같은 좌표가 돼서 미니맵 영역을 다시 안 맞춰도 돼요">방송 부분만 보기 <select data-bind="stream.crop"><option value="auto">자동 (탭 공유일 때)</option><option value="on">늘 켜기</option><option value="off">끄기</option></select></label>
       <button id="btnRoiMini">미니맵 영역 지정</button>
       <button id="btnCrop">이미지 잘라 등록</button>
       <button id="btnRoiLie">거탐 감시 영역 지정</button>
@@ -292,6 +293,12 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <table class="counts" id="countTable"></table>
         <div class="row"><label>처음 보는 화면</label><input type="checkbox" data-bind="collect.odd"><span class="hint">평소 사냥 화면과 크게 다른 그림(창·처음 보는 거탐 등)이 몇 초 그대로면 한 장 저장 (30초에 한 장까지, 켤 때마다 200장까지). 비슷한 화면은 2장까지만 모으고, Claude 가 ZIP 을 보고 정한 아는 화면(인벤토리·경매장·이벤트 등)은 넘어가요. Claude 가 새 거탐 유형이라고 정한 화면은 다음부터 거탐 알림이 울려요</span></div>
         <div id="knownState" class="stat"></div>
+        <div class="card">
+          <h4>모으는 곳으로 보내기</h4>
+          <div class="row"><label>보내기</label><input type="checkbox" data-bind="collect.share.enabled"><span class="hint">거탐 알림·처음 보는 화면이 저장될 때 <b>그 창 부분만</b> 잘라서 보내요 (전체 화면은 안 보내요). 모인 걸로 Claude 가 새 거탐을 배우면 모두의 알리미가 똑똑해져요</span></div>
+          <div class="row"><label>친구 코드</label><input type="text" data-bind="collect.share.code" placeholder="xxxx-xxxx-xxxx" spellcheck="false" autocomplete="off" style="width:11em"><button class="small" id="btnShareTest">연결 시험</button></div>
+          <div class="row"><span class="lbl">상태</span><span id="shareStat" class="stat"></span></div>
+        </div>
         <div class="row"><button id="btnExportNew" class="primary" title="사냥 끝나고 누르세요. 지난번 내보낸 뒤 새로 모인 것만 다운로드 폴더에 ZIP 으로 저장해요">새로 모인 것 ZIP</button><button id="btnExportZip">전체 ZIP</button><button id="btnClearData" class="danger">모두 지우기</button></div>
         <div id="dataState" class="stat"></div>
       </div>
