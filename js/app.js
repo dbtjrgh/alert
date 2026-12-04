@@ -511,7 +511,7 @@
       entries.push({ name: 'meta.jsonl', data: new TextEncoder().encode(jsonl.join('\n') + '\n'), date: new Date() });
       const zip = await buildZip(entries, (i, n) => { if (i % 20 === 0 || i === n) ds.textContent = `묶는 중… ${i}/${n}`; });
       const d = new Date();
-      download(zip, `maple-alert-data-${onlyNew === true ? 'new-' : ''}${stamp(d).slice(0, 13)}.zip`);
+      download(zip, `alert-data-${onlyNew === true ? 'new-' : ''}${stamp(d).slice(0, 13)}.zip`);
       const maxId = recs.reduce((m, r) => Math.max(m, r.id), since);
       try { localStorage.setItem(EXPORTED_KEY, String(maxId)); } catch (e) { /* 무시 */ }
       ds.textContent = `${recs.length}개를 ZIP으로 내보냈어요 (${(zip.size / 1048576).toFixed(1)}MB) — 다운로드 폴더에 있어요`;
@@ -2097,7 +2097,7 @@ body.rune #fr{animation-name:fr}
   function showNotification(kind, key, msg) {
     if (!S.alerts.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
     try {
-      const n = new Notification('메이플 사냥 알리미', { body: msg, tag: key, renotify: true, requireInteraction: kind === 'lie' });
+      const n = new Notification('알리미', { body: msg, tag: key, renotify: true, requireInteraction: kind === 'lie' });
       n.onclick = () => { try { window.focus(); } catch (e) { /* 무시 */ } ackAlert(); n.close(); };
       n.onclose = () => openNotifs.delete(n);
       openNotifs.add(n);
@@ -2240,7 +2240,7 @@ body.rune #fr{animation-name:fr}
     if (!force && !(S.alerts.phone && S.alerts.phone[kind])) return null;
     const hasD = !!S.alerts.discord, hasT = !!(S.alerts.tgToken && S.alerts.tgChat);
     if (!hasD && !hasT) return null;
-    const text = `[메이플 알리미] ${msg} (${hms()})`;
+    const text = `[알리미] ${msg} (${hms()})`;
     let shot = null;
     try { shot = shotP ? await shotP : null; } catch (e) { shot = null; }
     const res = [];
@@ -2722,8 +2722,8 @@ body.rune #fr{animation-name:fr}
 
   // ───────────────────────── 설정 백업 ─────────────────────────
   function exportCfg() {
-    const data = { app: 'maple-alert', version: 1, settings: S, templates, runeIcon, ignore: ignoreList, lieIgnore, glyphs };
-    download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `maple-alert-settings-${stamp(new Date()).slice(0, 8)}.json`);
+    const data = { app: 'alert', version: 1, settings: S, templates, runeIcon, ignore: ignoreList, lieIgnore, glyphs };
+    download(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }), `alert-settings-${stamp(new Date()).slice(0, 8)}.json`);
     log('설정 파일을 저장했어요 (웹훅·토큰도 들어 있으니 남에게 주지 마세요)', 'ok');
   }
   async function importCfg(file) {
