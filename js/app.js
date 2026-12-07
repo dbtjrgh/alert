@@ -2559,9 +2559,60 @@ body.rune #fr{animation-name:fr}
     else out.screen = ['ok', src.w ? `${src.w}×${src.h}${crop.rect ? ' (방송 부분)' : (cropWanted() ? ' (방송 찾는 중)' : '')}` : '받는 중'];
     return out;
   }
+  // ───────────── 준비 상태 (사용자 12-07: 처음 쓰는 사람도 한눈에, 부캐 첫 시험용) ─────────────
+  // 사냥 전에 확인할 것만 쉬운 말로: 화면 / (PC) 방송 자리 / 거탐 AI / 미니맵 / 알림 막대 / 소리. 고칠 게 있으면 버튼을 같이 보여 줘요.
+  // 미니맵은 노트북(전체 화면)에서 지정할 때와 화면 크기가 다르면 다시 지정하라고 해요 — 메이플 미니맵은 화면 크기에 비례하지 않아서요.
+  // (PC 의 방송 부분은 노트북 화면을 그대로 줄인 것이라 비율대로 맞추면 돼요)
+  const ready = { sig: '', shareSince: 0 };
+  function readyItems() {
+    const it = [];
+    const live = src.mode === 'share';
+    if (live && !ready.shareSince) ready.shareSince = Date.now();
+    if (!live) ready.shareSince = 0;
+    it.push(live ? ['ok', '화면 받는 중'] : ['warn', '화면을 아직 안 봐요', '화면 공유 시작', () => startShare()]);
+    if (live && cropWanted()) {
+      if (crop.rect) it.push(['ok', '방송 화면 찾음']);
+      else if (Date.now() - ready.shareSince > 30000) it.push(['warn', '방송을 못 찾았어요 — 디스코드에서 방송을 크게 띄워 주세요']);
+      else it.push(['warn', '방송 화면 찾는 중…']);
+    }
+    if (!S.lie.enabled) it.push(['warn', '거탐 감지가 꺼져 있어요']);
+    else if (yolo.error) it.push(['warn', '거탐 AI 오류 — 창을 새로고침(F5)']);
+    else it.push(yolo.ready ? ['ok', '거탐 AI 준비'] : ['warn', '거탐 AI 준비 중…']);
+    const roi = S.minimap.roi, ref = S.minimap.ref;
+    if (S.rules.rune.enabled) {
+      if (!roi) it.push(['warn', '미니맵 위치가 필요해요', '미니맵 지정', () => setMode('roi-mini')]);
+      else if (live && src.w && ref && !crop.rect && (Math.abs(src.w - ref.w) > ref.w * 0.02 || Math.abs(src.h - ref.h) > ref.h * 0.02)) it.push(['warn', `화면 크기(${src.w}×${src.h})가 달라요 — 미니맵 다시 지정`, '미니맵 지정', () => setMode('roi-mini')]);
+      else it.push(['ok', '미니맵 맞춤']);
+    }
+    it.push(pipWin ? ['ok', '알림 막대 열림'] : ['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
+    if (actx && actx.state !== 'running') it.push(['warn', '소리가 막혀 있어요', '소리 켜기', () => { ensureAudio(); playSound('soft'); }]);
+    else it.push(['ok', '소리 켜짐']);
+    return it;
+  }
+  function updReady() {
+    const box = $('ready'), list = $('readyList');
+    if (!box || !list) return;
+    const it = readyItems();
+    const allOk = it.every((x) => x[0] === 'ok');
+    const sig = (allOk ? 'ALL' : '') + it.map((x) => x[0] + x[1]).join('|');
+    if (sig === ready.sig) return;
+    ready.sig = sig;
+    box.classList.toggle('allok', allOk);
+    list.innerHTML = '';
+    const show = allOk ? [['ok', '✓ 준비 끝 — 사냥하셔도 돼요']] : it;
+    for (const x of show) {
+      const b = document.createElement('span');
+      b.className = `b ${x[0]}`;
+      b.textContent = (x[0] === 'ok' ? '✓ ' : '! ') + x[1];
+      if (x[2] && x[3]) { const btn = document.createElement('button'); btn.textContent = x[2]; btn.onclick = (e) => { e.stopPropagation(); x[3](); updReady(); }; b.appendChild(btn); }
+      list.appendChild(b);
+    }
+  }
+
   const CHIP_IDS = { lie: 'chipLie', rune: 'chipRune', user: 'chipUser', screen: 'chipScreen' };
   const CHIP_NAMES = { lie: '거짓말 탐지기', rune: '룬', user: '다른 유저', screen: '화면' };
   function updChips() {
+    updReady();
     const st = chipStates();
     for (const k of Object.keys(CHIP_IDS)) {
       const el = $(CHIP_IDS[k]);
