@@ -450,7 +450,12 @@
   }
 
   function attachStream(stream, kind) {
-    if (S.alerts.notify && 'Notification' in window && Notification.permission === 'default') {
+    // 윈도우 알림 권한은 저절로는 딱 한 번만 물어요. 앱 창에선 이 질문이 창 왼쪽 위 말풍선으로 뜨는데,
+    // 답 없이 닫으면 켤 때마다 또 떠서 "왼쪽 위에 뭐가 자꾸 뜬다"(사용자 12-08). 다시 묻기는 윈도우 알림 줄의 [권한 요청] 버튼으로
+    let asked = '';
+    try { asked = localStorage.getItem('ma.notifAsked') || ''; } catch (e) { asked = ''; }
+    if (!asked && S.alerts.notify && 'Notification' in window && Notification.permission === 'default') {
+      try { localStorage.setItem('ma.notifAsked', '1'); } catch (e) { /* 무시 */ }
       Notification.requestPermission().then(updNotifState).catch(() => {});
     }
     clearSource();
