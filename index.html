@@ -113,6 +113,11 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 </header>
 
 <div id="ready" title="사냥 전에 여기가 모두 초록이면 준비 끝이에요"><span class="t">준비 상태</span><span id="readyList"></span></div>
+<div id="mmPrompt" class="banner" hidden>
+  <b>미니맵을 못 찾겠어요.</b> 1분 넘게 미니맵 안에서 내 캐릭터(노란 점)가 안 보였어요. 룬 알림이 안 울릴 수 있어요.
+  아래 <b>[미니맵 지정]</b>을 누르고, 미리보기 화면의 미니맵을 네모로 드래그해 주세요.
+  <span style="display:inline-flex;gap:8px;margin-left:8px"><button id="btnMmPromptSet" class="primary">미니맵 지정</button><button id="btnMmPromptLater">괜찮아요</button></span>
+</div>
 
 <div id="fileWarn" class="banner" hidden>
   파일을 직접 열었어요. 이렇게 열면 AI 거탐 감지가 동작하지 않아요. 폴더 안의 <b>start.bat</b>(맥은 <b>start.command</b>)으로 실행해 주세요.
@@ -272,6 +277,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div class="row"><label>재알림 간격(초)</label><input type="number" min="0" max="600" data-bind="alerts.cooldownSec"></div>
         <div class="row"><button id="btnTestSound">소리 시험</button><button id="btnTestAlert">알림 전체 시험</button></div>
         <div class="row"><button id="btnTestLie">거탐 알림 시험</button><button id="btnTestRune">룬 알림 시험</button><span class="hint">실제 알림과 똑같이 울려요 (소리 반복·음성·테두리)</span></div>
+        <div class="row"><button id="btnTestLieLater">거탐 시험 (10초 뒤)</button><button id="btnTestRuneLater">룬 시험 (10초 뒤)</button><span class="hint">누르고 알리미·디스코드 창을 내려 두고(최소화) 기다려 보세요. 창이 내려가 있어도 소리·알림 막대·큰 알림 창이 오는지 확인해요</span></div>
         <div class="card">
           <h4>휴대폰으로 받기</h4>
           <div class="row"><label>디스코드 웹훅</label><input class="grow" type="password" placeholder="https://discord.com/api/webhooks/…" data-bind="alerts.discord"></div>
@@ -300,6 +306,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div class="row"><label>자동 수집</label><input type="checkbox" data-bind="collect.auto"><input type="number" min="5" max="600" data-bind="collect.everySec"><span class="hint">초마다 미니맵 저장</span></div>
         <table class="counts" id="countTable"></table>
         <div class="row"><label>처음 보는 화면</label><input type="checkbox" data-bind="collect.odd"><span class="hint">평소 사냥 화면과 크게 다른 그림(창·처음 보는 거탐 등)이 몇 초 그대로면 한 장 저장 (30초에 한 장까지, 켤 때마다 200장까지). 비슷한 화면은 2장까지만 모으고, Claude 가 ZIP 을 보고 정한 아는 화면(인벤토리·경매장·이벤트 등)은 넘어가요. Claude 가 새 거탐 유형이라고 정한 화면은 다음부터 거탐 알림이 울려요</span></div>
+        <div class="row"><label>진실의 방 대비</label><input type="checkbox" data-bind="collect.truth"><span class="hint">최근 2분 화면을 작게 메모리에만 들고 있다가, 진실의 방으로 옮겨지면 그 직전 2분 화면을 '놓친 거탐' 데이터로 남기고 보내요. Claude 가 왜 못 잡았는지 배워요. 평소엔 아무것도 저장·전송하지 않아요</span></div>
         <div id="knownState" class="stat"></div>
         <div class="card">
           <h4>모으는 곳으로 보내기</h4>

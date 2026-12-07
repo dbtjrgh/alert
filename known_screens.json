@@ -1,6 +1,7 @@
 {
-  "version": 2,
-  "note": "Claude 가 ZIP 을 보고 정한 아는 화면. label: inventory·auction·event·menu·npc·worldmap·shop·quest·ui = 저장 안 하고 넘어감, lie = 거탐 알림. ex = 알리미가 저장한 사진의 meta.sig (box: 32x18 칸 상자, rgb: 그 안 64x36 칸 색). tools/known_add.ps1 로 추가",
-  "updated": "2026-12-05",
-  "screens": []
+  "version": 3,
+  "note": "Claude 가 ZIP·모은 데이터를 보고 정한 아는 화면. screens: label inventory·auction·event·menu·npc·worldmap·shop·quest·ui = 저장 안 하고 넘어감, lie = 거탐 알림 (ex = 사진의 meta.sig: box 32x18 칸 상자, rgb 그 안 64x36 칸 색). maps: label truth = 진실의 방 화면 (ex = meta.msig: 화면 전체 32x18 칸 색). tools/known_add.ps1 로 추가",
+  "updated": "2026-12-07",
+  "screens": [],
+  "maps": []
 }

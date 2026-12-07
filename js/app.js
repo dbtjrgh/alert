@@ -69,6 +69,7 @@
     },
     collect: {
       auto: false, everySec: 30, odd: true, // odd: 처음 보는 화면 자동 저장 (사용자 11-29)
+      truth: true, // 진실의 방으로 옮겨지면 직전 2분 화면을 놓친 거탐 데이터로 (사용자 12-07)
       // 모으는 곳으로 보내기 (사용자 12-05): 거탐 알림·처음 보는 화면의 창 부분만 클라우드플레어 '받는 곳'으로. 친구 코드가 있어야 받아 줘요
       share: { enabled: false, url: 'https://alert-inbox.escape-notebook.workers.dev/up', code: '' },
     },
@@ -154,10 +155,11 @@
     if (m === 'on') return true;
     let surf = '';
     try { surf = (src.track && src.track.getSettings && src.track.getSettings().displaySurface) || ''; } catch (e) { surf = ''; }
-    return surf === 'browser';
+    // 탭 공유 + 창 공유(12-07 시험: 평소 크롬 창째로 고른 경우 'window') 둘 다. 게임 창만 고른 경우엔 화면 전체가 움직여서 자를 곳이 없으면 안 잘라요
+    return surf === 'browser' || surf === 'window';
   }
   function cropReset() { crop.rect = null; crop.cand = null; crop.cnt = null; crop.prev = null; crop.n = 0; crop.lastSample = 0; crop.lastDecide = 0; crop.why = ''; crop.edge = null; }
-  window.__maCrop = () => ({ wanted: cropWanted(), rect: crop.rect, cand: crop.cand, why: crop.why, n: crop.n, full: [src.fullW || 0, src.fullH || 0], seen: [src.w, src.h] });
+  window.__maCrop = () => ({ wanted: cropWanted(), rect: crop.rect, cand: crop.cand, why: crop.why, fit: crop.fit || null, n: crop.n, full: [src.fullW || 0, src.fullH || 0], seen: [src.w, src.h] });
   function cropSample(img, w, h) {
     if (!cropWanted()) { if (crop.rect) { crop.rect = null; log('방송 부분만 보기를 껐어요 (탭 전체를 봐요)'); resetDetectors(); } return; }
     const now = Date.now();
@@ -261,23 +263,51 @@
       return sd < 6;
     };
     let L = Math.max(0, Math.floor(bb.x0 * k)), T = Math.max(0, Math.floor(bb.y0 * k)), R = Math.min(EW - 1, Math.ceil((bb.x1 + 1) * k) - 1), B = Math.min(EH - 1, Math.ceil((bb.y1 + 1) * k) - 1);
-    // 밖으로: 고른 줄을 만날 때까지 (최대 화면의 20%)
+    // 좌우: 밖으로 고른 줄(검은 무대)을 만날 때까지 (최대 화면의 20%), 가장자리 줄 자체가 고른 색이면 안으로(4줄까지)
     for (let i = 0; i < EW * 0.2 && L > 0 && !lineFlat(false, L - 1, T, B); i++) L--;
     for (let i = 0; i < EW * 0.2 && R < EW - 1 && !lineFlat(false, R + 1, T, B); i++) R++;
-    for (let i = 0; i < EH * 0.2 && T > 0 && !lineFlat(true, T - 1, L, R); i++) T--;
-    for (let i = 0; i < EH * 0.2 && B < EH - 1 && !lineFlat(true, B + 1, L, R); i++) B++;
-    // 안으로: 가장자리 줄 자체가 고른 색(검은 테두리)이면 걷어내요 — 덩어리를 한 칸 넓힌 만큼(4줄)까지만 (게임 속 검은 곳을 깎지 않게)
     for (let i = 0; i < 4 && R - L > 20 && lineFlat(false, L, T, B); i++) L++;
     for (let i = 0; i < 4 && R - L > 20 && lineFlat(false, R, T, B); i++) R--;
-    for (let i = 0; i < 4 && B - T > 20 && lineFlat(true, T, L, R); i++) T++;
-    for (let i = 0; i < 4 && B - T > 20 && lineFlat(true, B, L, R); i++) B--;
+    // 위아래: 방송 화면 비율(16:9 또는 16:10)로 높이를 정하고, 위·아래 경계선이 가장 뚜렷한 자리를 골라요.
+    // 12-07 실제 메인 컴(3840×2160 탭): 방송 바로 밑 3px 아래에 참가자 미리보기 칸(작은 움직이는 방송 화면)이 붙어 있어서
+    // 움직임 덩어리가 아래로 길어졌고, 예전 방식(고른 줄까지 넓히기)으로는 자리를 못 정했어요.
+    // 방송 화면 가로 폭은 확실하고(미리보기 칸은 방송보다 좁음), 게임 화면 비율은 정해져 있으니 높이는 폭으로 계산해요.
+    let fitted = false;
+    {
+      const wpx = (R - L + 1) * fw / EW;
+      const edgeRow = (y, dir) => { // dir -1: y 가 위쪽 경계(바로 위 줄과 비교), +1: 아래쪽 경계(바로 아래 줄과 비교)
+        const yy = y + dir;
+        if (y < 0 || y >= EH || yy < 0 || yy >= EH) return 0;
+        let s = 0, m = 0;
+        for (let x = L; x <= R; x += 2) { s += Math.abs(gray(x, y) - gray(x, yy)); m++; }
+        return m ? s / m : 0;
+      };
+      let best = null;
+      for (const a of [16 / 9, 1.6]) {
+        const hRows = Math.round((wpx / a) * EH / fh);
+        if (hRows < 20 || hRows > EH) continue;
+        const lo = Math.max(0, Math.min(T, B - hRows + 1) - 8), hi = Math.min(EH - hRows, Math.max(T, B - hRows + 1) + 8);
+        for (let t = lo; t <= hi; t++) {
+          const sc = edgeRow(t, -1) + edgeRow(t + hRows - 1, +1);
+          if (!best || sc > best.sc) best = { sc, t, hRows, a };
+        }
+      }
+      if (best && best.sc >= 14) { T = best.t; B = best.t + best.hRows - 1; fitted = true; crop.fit = { a: best.a, sc: +best.sc.toFixed(1) }; }
+    }
+    if (!fitted) {
+      // 예전 방식: 위아래도 고른 줄까지 넓히고, 가장자리가 고른 색이면 걷어내요
+      for (let i = 0; i < EH * 0.2 && T > 0 && !lineFlat(true, T - 1, L, R); i++) T--;
+      for (let i = 0; i < EH * 0.2 && B < EH - 1 && !lineFlat(true, B + 1, L, R); i++) B++;
+      for (let i = 0; i < 4 && B - T > 20 && lineFlat(true, T, L, R); i++) T++;
+      for (let i = 0; i < 4 && B - T > 20 && lineFlat(true, B, L, R); i++) B--;
+      crop.fit = null;
+    }
     let x = L * fw / EW, y = T * fh / EH, w = (R - L + 1) * fw / EW, h = (B - T + 1) * fh / EH;
     if (w * h < fw * fh * CROP.MINFRAC) return null;
     if (w > fw * 0.97 && h > fh * 0.97) return null; // 거의 전부면 자를 필요 없음
-    // 화면 비율 맞추기: 16:10 에 아주 가까우면(±3%) 16:10, 아니면 16:9 에 가까울 때(±12%) 16:9 로 — 가운데 기준으로 '넓혀서'
-    // (덜 잡히는 쪽이 흔해요: 게임 속 검은 곳에서 멈춤. 넓히면 검은 테두리가 조금 섞일 뿐이지만, 좁히면 미니맵이 잘릴 수 있어요)
+    // (경계선으로 못 맞췄을 때만) 화면 비율 맞추기: 16:10 에 아주 가까우면(±3%) 16:10, 아니면 16:9 에 가까울 때(±12%) 16:9 로 — 가운데 기준으로 '넓혀서'
     const ar = w / h;
-    const want = Math.abs(ar / 1.6 - 1) < 0.03 ? 1.6 : (Math.abs(ar / (16 / 9) - 1) < 0.12 ? 16 / 9 : 0);
+    const want = fitted ? 0 : (Math.abs(ar / 1.6 - 1) < 0.03 ? 1.6 : (Math.abs(ar / (16 / 9) - 1) < 0.12 ? 16 / 9 : 0));
     if (want) {
       if (ar < want) { const nw = h * want; x -= (nw - w) / 2; w = nw; } else { const nh = w / want; y -= (nh - h) / 2; h = nh; }
       if (x < 0) x = 0; if (y < 0) y = 0;
@@ -472,7 +502,7 @@
   // ───────────────────────── 학습 데이터 (IndexedDB) ─────────────────────────
   const LABELS = {
     minimap: ['rune_detected', 'rune_true', 'rune_false', 'rune_missed', 'auto_rune', 'auto_none'],
-    frame: ['lie_detected', 'lie_true', 'lie_false', 'lie_missed', 'lie_uncertain', 'odd_screen'],
+    frame: ['lie_detected', 'lie_true', 'lie_false', 'lie_missed', 'lie_uncertain', 'odd_screen', 'lie_missed_pre', 'map_after'],
   };
   const DB = (() => {
     let dbp = null;
@@ -511,6 +541,8 @@
         return out;
       },
       async all() { return rq2p((await os('readonly')).getAll()); },
+      async get(id) { return rq2p((await os('readonly')).get(id)); },
+      async del(id) { return rq2p((await os('readwrite')).delete(id)); },
       async clear() { return rq2p((await os('readwrite')).clear()); },
     };
   })();
@@ -983,7 +1015,7 @@
     if (!m.title) { m.title = t; m.stableSince = now; m.pending = 0; return; } // 알리미를 켠 순간의 맵은 '방금 들어옴'이 아니에요
     if (maskDiff(t, m.title) <= 0.4) { m.pending = 0; return; }
     if (++m.pending < 2) return;
-    if (now - m.stableSince >= 10000) { m.leftAt = now; log('맵이 바뀌었어요 (맵 이름 글자가 달라짐)'); }
+    if (now - m.stableSince >= 10000) { m.leftAt = now; log('맵이 바뀌었어요 (맵 이름 글자가 달라짐)'); truthMapChanged(now); }
     m.title = t; m.stableSince = now; m.pending = 0;
   }
 
@@ -1094,6 +1126,13 @@
     mm.hash = dHash(mm.gray, img.width, img.height);
     mm.title = titleMask(r);
     trackMap(Date.now());
+    // 미니맵이 제자리에 있는지: 내 캐릭터(노란 점)가 보이면 '보임'으로 기록해요 (사용자 12-07: 못 찾으면 직접 지정하라고 알려 주기)
+    {
+      const d = img.data;
+      let yel = 0;
+      for (let i = 0; i < d.length; i += 4) { const R = d[i], G = d[i + 1], B = d[i + 2]; if (R >= 190 && G >= 170 && B <= 110 && R - B >= 90 && G - B >= 70) yel++; }
+      if (yel >= 3) mm.selfSeenAt = Date.now();
+    }
 
     // 룬
     const rr = S.rules.rune, rs = mm.rune;
@@ -2579,9 +2618,16 @@ body.rune #fr{animation-name:fr}
     else if (yolo.error) it.push(['warn', '거탐 AI 오류 — 창을 새로고침(F5)']);
     else it.push(yolo.ready ? ['ok', '거탐 AI 준비'] : ['warn', '거탐 AI 준비 중…']);
     const roi = S.minimap.roi, ref = S.minimap.ref;
+    ready.mmLost = false;
     if (S.rules.rune.enabled) {
+      const odd = crop.rect ? Math.abs((crop.rect.w / crop.rect.h) / (16 / 9) - 1) > 0.06 && Math.abs((crop.rect.w / crop.rect.h) / 1.6 - 1) > 0.04 : false;
+      // 화면을 1분 넘게 봤는데 미니맵 안에 내 캐릭터(노란 점)가 한 번도 안 보이면 자리가 어긋난 걸로 봐요
+      const since = Math.max(ready.shareSince || 0, mm.roiSetAt || 0);
+      const lost = live && roi && since && Date.now() - since > 60000 && Date.now() - (mm.selfSeenAt || 0) > 60000 && (!cropWanted() || crop.rect);
       if (!roi) it.push(['warn', '미니맵 위치가 필요해요', '미니맵 지정', () => setMode('roi-mini')]);
       else if (live && src.w && ref && !crop.rect && (Math.abs(src.w - ref.w) > ref.w * 0.02 || Math.abs(src.h - ref.h) > ref.h * 0.02)) it.push(['warn', `화면 크기(${src.w}×${src.h})가 달라요 — 미니맵 다시 지정`, '미니맵 지정', () => setMode('roi-mini')]);
+      else if (odd) it.push(['warn', '방송 자리가 이상해요 — 미니맵이 어긋날 수 있어요', '미니맵 지정', () => setMode('roi-mini')]);
+      else if (lost) { ready.mmLost = true; it.push(['warn', '미니맵에서 내 캐릭터(노란 점)가 안 보여요 — 미니맵 다시 지정', '미니맵 지정', () => setMode('roi-mini')]); }
       else it.push(['ok', '미니맵 맞춤']);
     }
     it.push(pipWin ? ['ok', '알림 막대 열림'] : ['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
@@ -2593,6 +2639,12 @@ body.rune #fr{animation-name:fr}
     const box = $('ready'), list = $('readyList');
     if (!box || !list) return;
     const it = readyItems();
+    // 미니맵을 못 찾으면 크게 한 번 물어봐요 (괜찮아요를 누르면 이번에 연 동안은 다시 안 물어요)
+    const mp = $('mmPrompt');
+    if (mp) {
+      const show = ready.mmLost && !ready.mmDismissed;
+      if (mp.hidden === show) mp.hidden = !show;
+    }
     const allOk = it.every((x) => x[0] === 'ok');
     const sig = (allOk ? 'ALL' : '') + it.map((x) => x[0] + x[1]).join('|');
     if (sig === ready.sig) return;
@@ -2749,6 +2801,7 @@ body.rune #fr{animation-name:fr}
       S.minimap.roi = r; S.minimap.ref = ref;
       saveSettings();
       resetMinimap();
+      mm.roiSetAt = Date.now(); mm.selfSeenAt = 0; ready.mmDismissed = false; // 새로 지정했으니 '안 보임' 판단을 처음부터
       log(`미니맵 영역 지정: ${r.w}×${r.h}`, 'ok');
       if (src.mode !== 'none') scanMinimap();
     } else if (m === 'roi-lie') {
@@ -2947,7 +3000,9 @@ body.rune #fr{animation-name:fr}
           const list = (Array.isArray(j.screens) ? j.screens : []).map((e) => ({ id: String(e.id || ''), label: String(e.label || 'ui'), name: e.name || KN_NAMES[e.label] || String(e.label || '게임 창'), rt: (Array.isArray(e.ex) ? e.ex : []).map(decEx).filter(Boolean) })).filter((e) => e.rt.length);
           known.lie = list.filter((e) => e.label === 'lie');
           known.skip = list.filter((e) => e.label !== 'lie');
-          if (list.length) log(`아는 화면을 불러왔어요: 넘어갈 화면 ${known.skip.length}종류, 학습한 거탐 유형 ${known.lie.length}종류 (Claude 가 정한 것)`);
+          // 진실의 방 같은 '맵 전체 화면' 예시 (서명 = 화면 32×18 칸 색)
+          known.truth = (Array.isArray(j.maps) ? j.maps : []).filter((e) => e && e.label === 'truth').map((e) => ({ id: String(e.id || ''), name: e.name || '진실의 방', rt: (Array.isArray(e.ex) ? e.ex : []).map((x) => { try { const u = b64d(x.msig); return u.length === 32 * 18 * 3 ? u : null; } catch (er) { return null; } }).filter(Boolean) })).filter((e) => e.rt.length);
+          if (list.length || known.truth.length) log(`아는 화면을 불러왔어요: 넘어갈 화면 ${known.skip.length}종류, 학습한 거탐 유형 ${known.lie.length}종류, 진실의 방 예시 ${known.truth.length}개 (Claude 가 정한 것)`);
         }
       } catch (e) { /* 파일이 없어도 돼요 */ }
     }
@@ -2956,7 +3011,7 @@ body.rune #fr{animation-name:fr}
   }
   function updKnownState() {
     const el = $('knownState');
-    if (el) el.textContent = `아는 화면: 넘어갈 화면 ${known.skip.length}종류 · 학습한 거탐 유형 ${known.lie.length}종류 (Claude 가 정함) · 이 크롬에서 묶은 비슷한 화면 ${known.local.length}묶음 · 이번에 넘어간 화면 ${known.skips}번`;
+    if (el) el.textContent = `아는 화면: 넘어갈 화면 ${known.skip.length}종류 · 학습한 거탐 유형 ${known.lie.length}종류 · 진실의 방 예시 ${(known.truth || []).length}개 (Claude 가 정함) · 이 크롬에서 묶은 비슷한 화면 ${known.local.length}묶음 · 이번에 넘어간 화면 ${known.skips}번`;
   }
   function knownSkipped(key, msg) {
     known.skips++;
@@ -3075,6 +3130,7 @@ body.rune #fr{animation-name:fr}
       if (bestBig >= n * ODD.MAP) {
         odd.mem = []; odd.queue = []; odd.streak = 0; odd.warmUntil = now + ODD.MAPWARM; // 맵 이동·로딩: 새 맵을 처음부터 익혀요 (저장 안 함)
         odd.dbg.push(`map ${bestBig}`);
+        truthMapChanged(now);
       } else if (bestBig >= ODD.MIN) {
         let held = 0;
         for (let i = 0; i < n; i++) if (odd.stab[i] >= ODD.HOLD && Math.abs(fp[i] - best[i]) > ODD.DIFF) held++;
@@ -3141,6 +3197,147 @@ body.rune #fr{animation-name:fr}
     odd.queue.push({ t: now, fp, add: !best || bestBig >= ODD.ADD }); // 비슷한 그림이 이미 있으면 기억에 안 더해요
   }
 
+  // ───────────── 진실의 방 (사용자 12-07: "끌려간 데이터도 모아서, 그 전에 왜 못 잡았는지 데이터 쌓게") ─────────────
+  // 거탐을 놓치면 진실의 방(감금 맵)으로 옮겨져요. 그 직전 화면에 알리미가 놓친 거탐 창이 있을 거예요.
+  // ① 최근 2분 화면을 5초마다 작게(512×288, 24장 ≈ 0.5MB) 메모리에만 들고 있어요 (저장·전송 없음, 사용자 "3분은 무겁지 않아?").
+  // ② 맵이 바뀐 뒤 2분 동안 3초마다 '진실의 방 같은 화면'인지 봐요: 화면 대부분이 어둡고, 위 가운데에 '남은 시간' 칸
+  //    (밝은 큰 숫자 + 분홍 글자)이 있는 화면 (사용자가 보내 준 12-07 진실의 방 사진 기준). Claude 가 진실의 방 예시를
+  //    known_screens.json 의 maps 에 넣어 두면 그것과 닮았는지도 같이 봐요.
+  // ③ 두 번 연속 맞으면 맵이 바뀌기 '직전' 2분 화면만 이 크롬에 lie_missed_pre 로 남기고 모으는 곳으로 보내요
+  //    → Claude 가 놓친 거탐 유형을 배워요. 평소 맵 이동 때는 아무것도 저장하거나 보내지 않아요. 게임엔 아무것도 안 해요.
+  const TR = { EVERY: 5000, KEEP: 24, W: 512, H: 288, Q: 0.65, WATCH: 120000, CHECK: 3000, COOLDOWN: 1800000, SIM: 0.55, T: 40, CHUNK: 8 };
+  const tr = { ring: [], last: 0, lastMapAt: 0, lastCheck: 0, hits: 0, busy: false, cv: null, cx: null, sv: null, sx: null, fv: null, fx: null, firedAt: 0, lastScore: null };
+  known.truth = [];
+  function truthOn() { return !!(S.collect && S.collect.truth !== false); }
+  function truthTick(now) {
+    if (!truthOn() || src.mode !== 'share' || !src.w) return;
+    if (now - tr.last >= TR.EVERY) {
+      tr.last = now;
+      if (!tr.cv) { tr.cv = document.createElement('canvas'); tr.cv.width = TR.W; tr.cv.height = TR.H; tr.cx = tr.cv.getContext('2d'); tr.cx.imageSmoothingQuality = 'medium'; }
+      try { tr.cx.drawImage(fc, 0, 0, TR.W, TR.H); } catch (e) { return; }
+      const t = now;
+      canvasToBlob(tr.cv, 'image/jpeg', TR.Q).then((b) => { if (!b) return; tr.ring.push({ t, blob: b }); while (tr.ring.length > TR.KEEP) tr.ring.shift(); });
+    }
+    if (tr.busy || now - tr.firedAt < TR.COOLDOWN) return;
+    if (!tr.lastMapAt || now - tr.lastMapAt > TR.WATCH || now - tr.lastCheck < TR.CHECK) return;
+    tr.lastCheck = now;
+    const sc = truthScore();
+    tr.lastScore = sc;
+    tr.hits = sc.yes ? tr.hits + 1 : 0;
+    if (tr.hits >= 2) { tr.hits = 0; tr.firedAt = now; truthFire(sc).catch(() => { tr.busy = false; }); }
+  }
+  function truthMapChanged(now) {
+    if (!truthOn() || src.mode !== 'share') return;
+    if (now - tr.lastMapAt < 15000) return;
+    tr.lastMapAt = now; tr.hits = 0;
+    tr.pre = tr.ring.slice(); // 맵이 바뀌기 직전 2분
+  }
+  // 진실의 방 같은 화면인지 (512×288 로 줄여서), 자리와 상관없이:
+  //  ① '남은 시간' 분홍 글자 덩어리를 하나씩 찾고 (글자 폭 = 화면 폭의 3~16%, 납작한 모양, 화면 가로 15~85%·세로 8~50%)
+  //  ② 그 바로 아래 (글자 폭의 0.1~0.75배 아래, 좌우 1.4배)에 흰 숫자 줄(00:59:49)이 있는지 — 밝은 세로줄 묶음 4~16개가
+  //     칸 폭의 55% 이상 퍼져 있고, 밝은 점 4~30%, 숫자 칸 바탕 60% 이상이 어두움
+  //  ③ 그 둘레(좌우 2.5배, 위 1배 ~ 아래 2.5배)가 75% 이상 어두운지
+  // 기준 맞춘 결과 (12-07, 메이플 끈 뒤): 사용자 진실의 방 사진 2장 × (원본·16:9 검은 틀·720p 저화질·밝은 바탕화면 위 창 2크기)
+  // 10/10 잡음, 사냥·거탐·디스코드 화면 55장 × (원본·30% 어둡게) 110장 중 잘못 잡음 0. 진실의 방 사진이 2장뿐이라 실제 판에서
+  // 다른 모습(채팅창이 가까이 있거나 해상도가 아주 다를 때)은 아직 모름 → 모이면 known_screens.json maps 로 더해요.
+  const TRS = { W: 512, H: 288, CS: 4, PR: 150, PRG: 70, PB: 70, CELL: 2, PWMIN: 0.03, PWMAX: 0.16, BRIGHT: 170, DARK: 60, RUNMIN: 4, RUNMAX: 16, SPAN: 0.55, BMIN: 0.04, BMAX: 0.3, BDARK: 0.6, CTX: 0.75, XMIN: 0.15, XMAX: 0.85, YMIN: 0.08, YMAX: 0.5, DARKR: 0.55 };
+  function truthScore() {
+    const W = TRS.W, H = TRS.H, CS = TRS.CS, GW = W / CS, GH = H / CS;
+    if (!tr.fv) { tr.fv = document.createElement('canvas'); tr.fv.width = W; tr.fv.height = H; tr.fx = tr.fv.getContext('2d', { willReadFrequently: true }); tr.fx.imageSmoothingQuality = 'high'; }
+    tr.fx.drawImage(fc, 0, 0, W, H);
+    const d = tr.fx.getImageData(0, 0, W, H).data, lum = new Uint8Array(W * H), cell = new Uint16Array(GW * GH);
+    let dark = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const i = (y * W + x) * 4, R = d[i], G = d[i + 1], B = d[i + 2], L = (R * 77 + G * 150 + B * 29) >> 8;
+      lum[y * W + x] = L; if (L < TRS.DARK) dark++;
+      if (y < H * 0.6 && R > TRS.PR && R - G > TRS.PRG && B > TRS.PB) cell[((y / CS) | 0) * GW + ((x / CS) | 0)]++;
+    }
+    const darkR = dark / (W * H);
+    const on = new Uint8Array(GW * GH); for (let i = 0; i < on.length; i++) on[i] = cell[i] >= TRS.CELL ? 1 : 0;
+    const dil = new Uint8Array(GW * GH); // 글자 사이 틈을 메우려고 가로 2칸·세로 1칸 넓혀서 덩어리로 묶어요
+    for (let cy = 0; cy < GH; cy++) for (let cx = 0; cx < GW; cx++) if (on[cy * GW + cx]) for (let dy = -1; dy <= 1; dy++) for (let dx = -2; dx <= 2; dx++) { const yy = cy + dy, xx = cx + dx; if (yy >= 0 && yy < GH && xx >= 0 && xx < GW) dil[yy * GW + xx] = 1; }
+    const lab = new Uint8Array(GW * GH), comps = [];
+    for (let s = 0; s < GW * GH && comps.length < 60; s++) {
+      if (!dil[s] || lab[s]) continue;
+      const st = [s]; lab[s] = 1; let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1, n = 0;
+      while (st.length) {
+        const c = st.pop(), cx = c % GW, cy = (c / GW) | 0;
+        if (on[c]) { n += cell[c]; if (cx < x0) x0 = cx; if (cx > x1) x1 = cx; if (cy < y0) y0 = cy; if (cy > y1) y1 = cy; }
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const yy = cy + dy, xx = cx + dx; if (yy < 0 || yy >= GH || xx < 0 || xx >= GW) continue; const k = yy * GW + xx; if (dil[k] && !lab[k]) { lab[k] = 1; st.push(k); } }
+      }
+      if (x1 >= 0) comps.push({ x0: x0 * CS, x1: (x1 + 1) * CS, y0: y0 * CS, y1: (y1 + 1) * CS, n });
+    }
+    let best = null;
+    for (const c of comps) {
+      const pw = c.x1 - c.x0, ph = c.y1 - c.y0, pcx = (c.x0 + c.x1) / 2, pb = c.y1;
+      if (pw < W * TRS.PWMIN || pw > W * TRS.PWMAX || ph > pw * 0.6 || c.n < 8) continue;
+      if (pcx < W * TRS.XMIN || pcx > W * TRS.XMAX || pb < H * TRS.YMIN || pb > H * TRS.YMAX) continue;
+      const bx0 = Math.max(0, Math.round(pcx - 1.4 * pw)), bx1 = Math.min(W - 1, Math.round(pcx + 1.4 * pw));
+      const by0 = Math.min(H - 1, Math.round(pb + 0.1 * pw)), by1 = Math.min(H - 1, Math.round(pb + 0.75 * pw));
+      if (by1 - by0 < 4) continue;
+      let br = 0, dk = 0, n = 0; const colB = new Uint16Array(bx1 - bx0 + 1);
+      for (let y = by0; y <= by1; y++) for (let x = bx0; x <= bx1; x++) { n++; const L = lum[y * W + x]; if (L > TRS.BRIGHT) { br++; colB[x - bx0]++; } else if (L < TRS.DARK) dk++; }
+      const minCol = Math.max(1, Math.round((by1 - by0) * 0.12));
+      let runs = 0, inRun = false, first = -1, last = -1;
+      for (let i = 0; i < colB.length; i++) { const b = colB[i] >= minCol; if (b && !inRun) { runs++; if (first < 0) first = i; } if (b) last = i; inRun = b; }
+      const span = first >= 0 ? (last - first + 1) / colB.length : 0;
+      const cx0 = Math.max(0, Math.round(pcx - 2.5 * pw)), cx1 = Math.min(W - 1, Math.round(pcx + 2.5 * pw));
+      const cy0 = Math.max(0, Math.round(c.y0 - pw)), cy1 = Math.min(H - 1, Math.round(pb + 2.5 * pw));
+      let cd = 0, cn = 0;
+      for (let y = cy0; y <= cy1; y++) for (let x = cx0; x <= cx1; x++) { if (y >= c.y0 && y <= by1 && x >= bx0 && x <= bx1) continue; cn++; if (lum[y * W + x] < TRS.DARK) cd++; }
+      const r = { pw: +(pw / W).toFixed(3), at: [+(pcx / W).toFixed(2), +(pb / H).toFixed(2)], runs, span: +span.toFixed(2), bright: +(br / n).toFixed(3), bdark: +(dk / n).toFixed(2), ctx: cn ? +(cd / cn).toFixed(2) : 0 };
+      const ok = runs >= TRS.RUNMIN && runs <= TRS.RUNMAX && span >= TRS.SPAN && r.bright >= TRS.BMIN && r.bright <= TRS.BMAX && r.bdark >= TRS.BDARK && r.ctx >= TRS.CTX;
+      if (ok && (!best || r.ctx > best.ctx)) best = r;
+    }
+    let sim = null;
+    if (known.truth.length) { const m = truthMatch(screenSig()); sim = m ? +m.s.toFixed(2) : 0; }
+    const yes = !!best || (sim != null && sim >= TR.SIM && darkR >= TRS.DARKR);
+    return { yes, darkR: +darkR.toFixed(2), timer: best, sim };
+  }
+  window.__maTruth = () => ({ on: truthOn(), ring: tr.ring.length, lastMapAt: tr.lastMapAt, last: tr.lastScore, score: src.w ? truthScore() : null });
+  async function truthFire(sc) {
+    tr.busy = true;
+    try {
+      const pre = (tr.pre && tr.pre.length ? tr.pre : tr.ring.slice()).slice();
+      const grp = 'g' + Date.now().toString(36);
+      const sig = screenSig(), msig = b64e(sig);
+      const thumbC = document.createElement('canvas'); thumbC.width = 320; thumbC.height = 180;
+      thumbC.getContext('2d').drawImage(fc, 0, 0, 320, 180);
+      const thumb = await canvasToBlob(thumbC, 'image/jpeg', 0.7);
+      await DB.add({ ts: Date.now(), kind: 'frame', label: 'map_after', mime: 'image/jpeg', blob: thumb, meta: { grp, msig, truth: true, score: sc } });
+      for (const f of pre) await DB.add({ ts: f.t, kind: 'frame', label: 'lie_missed_pre', mime: 'image/jpeg', blob: f.blob, meta: { grp, before: tr.lastMapAt - f.t } });
+      refreshCountsSoon();
+      log(`진실의 방으로 옮겨진 것 같아요. 그 전 ${Math.round(pre.length * TR.EVERY / 1000)}초 화면 ${pre.length}장을 남겼어요 — 놓친 거탐을 배우는 데 써요`, 'warn');
+      if (shareOn()) {
+        for (let i = 0; i < pre.length; i += TR.CHUNK) {
+          const frames = [];
+          for (const f of pre.slice(i, i + TR.CHUNK)) frames.push(await blobB64(f.blob));
+          sharePush({ v: 1, app: 'alert', kind: 'truth', label: 'lie_missed_pre', uid: shareUid, sid: grp, part: i / TR.CHUNK, ts: Date.now(), res: [src.w, src.h], surface: crop.rect ? 'tab-crop' : (src.kind || 'screen'), frames, meta: { grp, mapAt: tr.lastMapAt, every: TR.EVERY } });
+        }
+        sharePush({ v: 1, app: 'alert', kind: 'map', label: 'truth_after', uid: shareUid, sid: grp, ts: Date.now(), res: [src.w, src.h], img: await blobB64(thumb), meta: { grp, msig, score: sc } });
+      }
+    } finally { tr.busy = false; }
+  }
+  function screenSig() { // 지금 화면 전체를 32×18 칸 평균 색으로
+    if (!tr.sv) { tr.sv = document.createElement('canvas'); tr.sv.width = 32; tr.sv.height = 18; tr.sx = tr.sv.getContext('2d', { willReadFrequently: true }); tr.sx.imageSmoothingQuality = 'high'; }
+    tr.sx.drawImage(fc, 0, 0, 32, 18);
+    const d = tr.sx.getImageData(0, 0, 32, 18).data, out = new Uint8Array(32 * 18 * 3);
+    for (let i = 0, o = 0; i < d.length; i += 4) { out[o++] = d[i]; out[o++] = d[i + 1]; out[o++] = d[i + 2]; }
+    return out;
+  }
+  function screenSim(a, b) {
+    if (!a || !b || a.length !== b.length) return 0;
+    let ok = 0; const T2 = TR.T * TR.T;
+    for (let i = 0; i < a.length; i += 3) { const dr = a[i] - b[i], dg = a[i + 1] - b[i + 1], db = a[i + 2] - b[i + 2]; if (dr * dr + dg * dg + db * db < T2) ok++; }
+    return ok / (a.length / 3);
+  }
+  function truthMatch(sig) {
+    let best = null;
+    for (const e of known.truth) for (const x of e.rt) { const s = screenSim(sig, x); if (!best || s > best.s) best = { e, s }; }
+    return best && best.s >= TR.SIM ? best : null;
+  }
+  const blobB64 = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = rej; r.readAsDataURL(blob); });
+
   // ───────────────────────── 틱 루프 ─────────────────────────
   const tk = { lastPreview: 0, lastCollect: 0 };
   function onTick() {
@@ -3162,6 +3359,7 @@ body.rune #fr{animation-name:fr}
           saveSample('minimap', mm.rune.active ? 'auto_rune' : 'auto_none', minimapBlob(), mmMeta());
         }
         checkOdd(now);
+        truthTick(now);
       }
       tickTimers(now);
       tickJanus(now);
@@ -3384,6 +3582,16 @@ body.rune #fr{animation-name:fr}
     // 거탐·룬 알림을 실제와 같은 경로로 울려요 (학습 데이터·거탐기록·휴대폰 전송은 안 해요)
     $('btnTestLie').onclick = () => { ensureAudio(); fireAlert('lie', 'test-lie', '거탐 알림 시험이에요. 확인을 눌러 주세요', { force: true, noShot: true, noPhone: true }); };
     $('btnTestRune').onclick = () => { ensureAudio(); fireAlert('rune', 'test-rune', '룬 알림 시험이에요. 확인을 눌러 주세요', { force: true, noShot: true, noPhone: true }); };
+    // 10초 뒤 시험 (사용자 12-07: 창을 최소화해도 소리·화면이 나오는지). 창이 내려가 있으면 크롬이 타이머를 1초 단위로 늦출 수 있어서 1초쯤 늦을 수 있어요
+    // (실제 감지는 tick 워커로 돌아서 이 늦춤을 안 받아요)
+    const later = (kind, msg) => {
+      ensureAudio();
+      const at = Date.now() + 10000;
+      log(`${kind === 'lie' ? '거탐' : '룬'} 시험이 10초 뒤에 울려요. 지금 창을 내려 두세요`, 'ok');
+      const chk = setInterval(() => { if (Date.now() >= at) { clearInterval(chk); fireAlert(kind, `test-${kind}-later`, msg, { force: true, noShot: true, noPhone: true }); } }, 250);
+    };
+    if ($('btnTestLieLater')) $('btnTestLieLater').onclick = () => later('lie', '거탐 시험 (10초 뒤)이에요. 확인을 눌러 주세요');
+    if ($('btnTestRuneLater')) $('btnTestRuneLater').onclick = () => later('rune', '룬 시험 (10초 뒤)이에요. 확인을 눌러 주세요');
     $('btnNotifPerm').onclick = async () => {
       if (!('Notification' in window)) return updNotifState();
       try { await Notification.requestPermission(); } catch (e) { /* 무시 */ }
@@ -3396,11 +3604,13 @@ body.rune #fr{animation-name:fr}
     };
 
     if ($('btnShareTest')) $('btnShareTest').onclick = shareTest;
+    if ($('btnMmPromptSet')) $('btnMmPromptSet').onclick = () => { setMode('roi-mini'); $('mmPrompt').hidden = true; ready.mmDismissed = true; };
+    if ($('btnMmPromptLater')) $('btnMmPromptLater').onclick = () => { $('mmPrompt').hidden = true; ready.mmDismissed = true; };
     $('btnExportZip').onclick = () => exportZip(false);
     if ($('btnExportNew')) $('btnExportNew').onclick = () => exportZip(true);
     $('btnClearData').onclick = async () => {
       if (!confirm('모은 학습 데이터를 모두 지울까요? 되돌릴 수 없어요.')) return;
-      try { await DB.clear(); known.local = []; saveLocalKnown(); updKnownState(); $('dataState').textContent = '모두 지웠어요 (이 크롬에서 묶은 비슷한 화면 기록도)'; refreshCounts(); } catch (e) { $('dataState').textContent = `지우기 실패: ${e && e.message}`; }
+      try { await DB.clear(); known.local = []; saveLocalKnown(); store.del('ma.mapGroups'); updKnownState(); $('dataState').textContent = '모두 지웠어요 (이 크롬에서 묶은 비슷한 화면 기록도)'; refreshCounts(); } catch (e) { $('dataState').textContent = `지우기 실패: ${e && e.message}`; }
     };
     $('btnExportCfg').onclick = exportCfg;
     $('btnImportCfg').onclick = () => { $('fileCfg').value = ''; $('fileCfg').click(); };
