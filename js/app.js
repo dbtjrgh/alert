@@ -2655,11 +2655,27 @@ body.rune #fr{animation-name:fr}
   // 사냥 전에 확인할 것만 쉬운 말로: 화면 / (PC) 방송 자리 / 거탐 AI / 미니맵 / 알림 막대 / 소리. 고칠 게 있으면 버튼을 같이 보여 줘요.
   // 미니맵은 노트북(전체 화면)에서 지정할 때와 화면 크기가 다르면 다시 지정하라고 해요 — 메이플 미니맵은 화면 크기에 비례하지 않아서요.
   // (PC 의 방송 부분은 노트북 화면을 그대로 줄인 것이라 비율대로 맞추면 돼요)
-  const ready = { sig: '', shareSince: 0 };
+  const ready = { sig: '', shareSince: 0, pipWarn: '' };
+  // 받은 화면이 15초 넘게 거의 까만지 (메이플 '전체 화면'(독점)이면 화면 공유에 까맣게 잡힐 수 있어요 — 실제 메이플로는 아직 확인 안 함)
+  const vis = { blackSince: 0, lastChk: 0 };
+  window.__maReady = () => ({ pipWarn: ready.pipWarn, gameHidden: !!ready.gameHidden, mmLost: !!ready.mmLost, blackSince: vis.blackSince, selfSeenAt: mm.selfSeenAt || 0 });
+  function checkBlack(now) {
+    if (src.mode !== 'share' || !src.w) { vis.blackSince = 0; return; }
+    if (now - vis.lastChk < 2000) return;
+    vis.lastChk = now;
+    const g = screenSig();
+    let sum = 0, mx = 0;
+    for (let i = 0; i < g.length; i += 3) { const L = (g[i] * 77 + g[i + 1] * 150 + g[i + 2] * 29) >> 8; sum += L; if (L > mx) mx = L; }
+    const black = sum / (g.length / 3) < 12 && mx < 40;
+    if (!black) vis.blackSince = 0; else if (!vis.blackSince) vis.blackSince = now;
+  }
   function readyItems() {
     const it = [];
     const live = src.mode === 'share';
     if (live && !ready.shareSince) ready.shareSince = Date.now();
+    ready.pipWarn = '';
+    const blackLong = live && vis.blackSince && Date.now() - vis.blackSince > 15000;
+    if (blackLong) { it.push(['warn', '화면이 까맣게만 보여요 — 메이플 화면 모드를 "창 모드"로 바꿔 주세요']); ready.pipWarn = '화면이 까맣게 보여요 — 메이플을 창 모드로 바꿔 주세요'; }
     if (!live) ready.shareSince = 0;
     it.push(live ? ['ok', '화면 받는 중'] : ['warn', '화면을 아직 안 봐요', '화면 공유 시작', () => startShare()]);
     if (live && cropWanted()) {
@@ -2671,7 +2687,7 @@ body.rune #fr{animation-name:fr}
     else if (yolo.error) it.push(['warn', '거탐 AI 오류 — 창을 새로고침(F5)']);
     else it.push(yolo.ready ? ['ok', '거탐 AI 준비'] : ['warn', '거탐 AI 준비 중…']);
     const roi = S.minimap.roi, ref = S.minimap.ref;
-    ready.mmLost = false;
+    ready.mmLost = false; ready.gameHidden = false;
     if (S.rules.rune.enabled) {
       const odd = crop.rect ? Math.abs((crop.rect.w / crop.rect.h) / (16 / 9) - 1) > 0.06 && Math.abs((crop.rect.w / crop.rect.h) / 1.6 - 1) > 0.04 : false;
       // 화면을 1분 넘게 봤는데 미니맵 안에 내 캐릭터(노란 점)가 한 번도 안 보이면 자리가 어긋난 걸로 봐요
@@ -2680,7 +2696,10 @@ body.rune #fr{animation-name:fr}
       if (!roi) it.push(['warn', '미니맵 위치가 필요해요', '미니맵 지정', () => setMode('roi-mini')]);
       else if (live && src.w && ref && !crop.rect && (Math.abs(src.w - ref.w) > ref.w * 0.02 || Math.abs(src.h - ref.h) > ref.h * 0.02)) it.push(['warn', `화면 크기(${src.w}×${src.h})가 달라요 — 미니맵 다시 지정`, '미니맵 지정', () => setMode('roi-mini')]);
       else if (odd) it.push(['warn', '방송 자리가 이상해요 — 미니맵이 어긋날 수 있어요', '미니맵 지정', () => setMode('roi-mini')]);
-      else if (lost) { ready.mmLost = true; it.push(['warn', '미니맵에서 내 캐릭터(노란 점)가 안 보여요 — 미니맵 다시 지정', '미니맵 지정', () => setMode('roi-mini')]); }
+      // 이번 공유에서 노란 점을 본 적이 있는데 1분 넘게 안 보이면: 미니맵 자리가 아니라 게임이 가려졌거나 꺼진 거예요
+      // (사용자 12-07: "노트북에서 확인하면서 메이플 할 거면 창이 뒤로 가 있어도…" → 전체 화면 공유는 보이는 것만 봐서, 가려지면 바로 알려 줘요)
+      else if (lost && mm.selfSeenAt >= since) { ready.gameHidden = true; it.push(['warn', '게임 화면이 안 보여요 — 메이플이 가려졌거나 꺼졌어요. 메이플을 맨 앞에 두세요']); if (!ready.pipWarn) ready.pipWarn = '게임 화면이 안 보여요 — 메이플을 맨 앞에 두세요 (가려지면 거탐을 못 봐요)'; }
+      else if (lost) { ready.mmLost = true; it.push(['warn', '미니맵에서 내 캐릭터(노란 점)가 안 보여요 — 미니맵 다시 지정', '미니맵 지정', () => setMode('roi-mini')]); if (!ready.pipWarn) ready.pipWarn = '미니맵을 못 찾겠어요 — 알리미 창에서 [미니맵 지정]'; }
       else it.push(['ok', '미니맵 맞춤']);
     }
     it.push(pipWin ? ['ok', '알림 막대 열림'] : ['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
@@ -2743,6 +2762,7 @@ body.rune #fr{animation-name:fr}
     .chip.alert{border-color:#ff4d4f;background:#3a1418}.chip.alert .v{color:#ff8587}
     #a{flex:1;min-width:0;margin:0;padding:6px 12px;border-radius:8px;background:#4a1218;border:2px solid #ff4d4f;font-weight:800;font-size:16px;cursor:pointer;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
     #a.none{background:transparent;border-color:transparent;color:#6f6d88;font-weight:400;font-size:12px;cursor:default;text-align:right}
+    #a.warn{background:#3a2a10;border-color:#ffb454;color:#ffd08a;font-weight:700;font-size:14px;cursor:default}
     body.flash-lie,body.flash-rune{cursor:pointer}
     body.flash-lie{animation:pl .5s steps(1) infinite}
     body.flash-rune{animation:pr .5s steps(1) infinite}
@@ -2786,7 +2806,9 @@ body.rune #fr{animation-name:fr}
       const a = d.getElementById('a');
       // 거탐·룬이면 막대 전체가 번쩍이고 문구만 크게 (누워서 노트북: 메이플 위에 항상 떠 있는 창이라 게임 포커스를 안 뺏어요)
       const fl = cur && (cur.kind === 'lie' || cur.kind === 'rune') ? `flash-${cur.kind}` : '';
-      if (cur) { a.className = ''; a.textContent = fl ? cur.msg : `${cur.msg} — 눌러서 확인`; } else { a.className = 'none'; a.textContent = '알림 없음 · 막대를 화면 위·아래 가장자리로 끌어다 두세요'; }
+      if (cur) { a.className = ''; a.textContent = fl ? cur.msg : `${cur.msg} — 눌러서 확인`; }
+      else if (ready.pipWarn) { a.className = 'warn'; a.textContent = ready.pipWarn; } // 화면이 까맣거나 게임이 가려졌을 때 (소리 없이 글만)
+      else { a.className = 'none'; a.textContent = '알림 없음 · 막대를 화면 위·아래 가장자리로 끌어다 두세요'; }
       if (d.body.className !== fl) d.body.className = fl;
     } catch (e) { pipWin = null; }
   }
@@ -3403,6 +3425,7 @@ body.rune #fr{animation-name:fr}
     const now = Date.now();
     try {
       grabFrame();
+      checkBlack(now);
       if (src.mode !== 'none' && src.w) {
         if (now - mm.lastScan >= (S.scanMs || 250)) { mm.lastScan = now; if (S.minimap.roi) scanMinimap(); }
         if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= S.lie.interval * 1000) { yolo.lastRun = now; runLie(); }
