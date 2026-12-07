@@ -1452,6 +1452,17 @@
   }
   // 시험·점검용(읽기만): 마지막 거탐 검사 결과와 거르기 전 상자
   window.__maLie = () => ({ last: yolo.last, raw: yolo.raw });
+  // 전체 화면 공유에서 알리미 창이 화면의 어디에 있는지 (화면 픽셀 → 받은 화면 픽셀). 알리미 창이 포커스일 때만 돌려줘요
+  function selfRectInFrame() {
+    if (crop.rect || src.kind === 'cam' || !src.w || !src.h || !document.hasFocus()) return null;
+    let surf = '';
+    try { surf = (src.track && src.track.getSettings && src.track.getSettings().displaySurface) || ''; } catch (e) { surf = ''; }
+    if (surf !== 'monitor') return null;
+    const dpr = window.devicePixelRatio || 1, sw = screen.width * dpr, sh = screen.height * dpr;
+    if (!sw || !sh || Math.abs(src.fullW / src.fullH - sw / sh) > 0.02) return null; // 받은 화면이 이 모니터가 아닌 것 같으면 안 빼요
+    const k = src.w / sw, left = screen.availLeft || 0, top = screen.availTop || 0;
+    return { x: (window.screenX - left) * dpr * k, y: (window.screenY - top) * dpr * k, w: window.outerWidth * dpr * k, h: window.outerHeight * dpr * k };
+  }
   function onLieResult(m, idx = 0) {
     const p = yolo.pending;
     if (!p || p.seq !== m.seq) { if (idx === 0 && (!p || p.need === 1)) yolo.busy = false; return; }
@@ -1497,9 +1508,23 @@
         if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
       }
     }
-    yolo.last = { best, ms, dets, skipped, tall, at: Date.now() };
+    // 알리미 창이 맨 앞(포커스)일 때만, 화면에 보이는 알리미 자기 창 안의 상자를 빼요 (12-07 노트북 시험: 알리미 창의
+    // '준비 상태' 칸을 거탐 창으로 0.78 오알림). 메이플이 앞에 있으면 알리미에 포커스가 없어서 아무것도 안 빼요 → 진짜 거탐은 그대로
+    let self = 0;
+    const sr = selfRectInFrame();
+    if (sr) {
+      for (let i = dets.length - 1; i >= 0; i--) {
+        const d = dets[i], cx = d.x + d.w / 2, cy = d.y + d.h / 2;
+        if (cx >= sr.x && cx <= sr.x + sr.w && cy >= sr.y && cy <= sr.y + sr.h) { dets.splice(i, 1); self++; }
+      }
+      if (self) {
+        best = dets.reduce((a, d) => Math.max(a, d.score), 0);
+        if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
+      }
+    }
+    yolo.last = { best, ms, dets, skipped, tall, self, at: Date.now() };
     yolo.raw = rawDets; // 시험용: 거르기 전 상자 (window.__maLie 로 읽음)
-    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}`;
+    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}${self ? ` · 알리미 창 안 ${self}곳 뺌` : ''}`;
     if (src.mode === 'none') return;
 
     const thr = S.lie.threshold;
@@ -3135,6 +3160,10 @@ body.rune #fr{animation-name:fr}
     return ok;
   }
 
+  // 게임 화면일 때만 '처음 보는 화면'을 모아요: 미니맵에서 내 캐릭터(노란 점)를 최근 1분 안에 봤을 때.
+  // (12-07 노트북 시험: 게임을 안 켠 동안 바탕화면·알리미 창이 '처음 보는 화면'으로 저장·전송됐음 → 친구 바탕화면이 가면 안 돼요)
+  // 학습한 거탐 유형 알림·진실의 방은 이 조건과 상관없이 그대로예요.
+  const inGameNow = (now) => !!(S.minimap.roi && mm.selfSeenAt && now - mm.selfSeenAt < 60000);
   function checkOdd(now) {
     // 학습한 거탐 유형이 있으면 '처음 보는 화면' 저장을 꺼 둬도 화면 비교는 계속해요 (알림용)
     if ((!S.collect.odd && !known.lie.length) || src.mode !== 'share' || !src.w) return;
@@ -3183,6 +3212,7 @@ body.rune #fr{animation-name:fr}
           odd.streak = 0; oddRemember(fp);
           return;
         }
+        if (!inGameNow(now)) { odd.dbg.push('not-game'); odd.streak = 0; oddRemember(fp); return; }
         if (!S.collect.odd) { odd.queue.push({ t: now, fp, add: !best || bestBig >= ODD.ADD }); return; }
         lc = knownFind(sig, known.local, KN.IOU, KN.C);
         if (!risky) {
@@ -3206,6 +3236,7 @@ body.rune #fr{animation-name:fr}
           }
         }
       } else if (!S.collect.odd) { odd.queue.push({ t: now, fp, add: !best || bestBig >= ODD.ADD }); return; }
+      if (!inGameNow(now)) { odd.dbg.push('not-game'); odd.streak = 0; oddRemember(fp); return; }
       if (now - odd.lastSave >= ODD.GAP && odd.saved < ODD.MAX) {
         odd.lastSave = now; odd.saved++; odd.streak = 0;
         let cl = lc ? lc.e : null;
