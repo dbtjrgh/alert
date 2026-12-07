@@ -2890,7 +2890,7 @@ body.rune #fr{animation-name:fr}
       else if (live && !(mm.selfSeenAt && mm.selfSeenAt >= since)) it.push(['warn', '미니맵 확인 중… — 게임 화면 미니맵에서 내 캐릭터(노란 점)를 찾고 있어요']);
       else it.push(['ok', live ? '미니맵 맞음 (내 캐릭터 보임)' : '미니맵 지정됨']);
     }
-    it.push(pipWin ? ['ok', '알림 막대 열림'] : ['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
+    it.push(pipWin ? (pipBig() ? ['warn', '알림 막대가 크게 떠 있어요 — 막대를 한 번 누르면 얇아져요'] : ['ok', '알림 막대 열림']) :['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
     // 서브 모니터 큰 알림 창 (PC 기본으로 켜짐, 사용자 12-08 "기본적으로 다 해놔"): 크롬 권한은 사람이 한 번 눌러야만 줄 수 있어요
     if (S.alerts.popup && S.alerts.popup.enabled && winPerm.state && winPerm.state !== 'unsupported') {
       if (winPerm.state === 'granted') it.push(['ok', '큰 알림 창: 서브 모니터']);
@@ -2964,16 +2964,28 @@ body.rune #fr{animation-name:fr}
     @keyframes pr{0%{background:#7a22d0}50%{background:#1fa8d8}}
     body.flash-lie .g,body.flash-rune .g{display:none}
     body.flash-lie #a,body.flash-rune #a{font-size:clamp(18px,55vh,46px);background:rgba(0,0,0,.4);border-color:#fff;color:#fff}`;
+  // 크롬(158, 노트북 시험 12-08)은 막대를 요청한 크기 대신 알리미 창 크기·자리로 열고, 여는 클릭을 다 써 버려서
+  // 바로 줄이면 "resizeTo() requires user activation" 으로 막혀요 → 다음 클릭(막대나 알리미 창)에서 막대 크기로 줄여요.
+  // 사용자가 직접 늘려 둔 막대는 그대로 (막대 높이의 2배를 넘을 때만)
+  const PIP_H = 96;
+  const pipW = () => Math.min(1900, Math.round((screen.availWidth || 1536) * 0.8));
+  const pipBig = () => !!(pipWin && !pipWin.closed && pipWin.innerHeight > PIP_H * 2);
+  function fitPip() {
+    if (!pipBig()) return;
+    try { pipWin.resizeTo(pipW() + (pipWin.outerWidth - pipWin.innerWidth), PIP_H + (pipWin.outerHeight - pipWin.innerHeight)); } catch (e) { /* 클릭이 아니면 크롬이 막아요 */ }
+    setTimeout(() => updPip(), 300);
+  }
   async function openPip() {
     if (pipWin && !pipWin.closed) { try { pipWin.focus(); } catch (e) { /* 무시 */ } return; }
     let w = null;
-    const bw = Math.min(1900, Math.round((screen.availWidth || 1536) * 0.8)), bh = 96;
+    const bw = pipW(), bh = PIP_H;
     try {
       if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: bw, height: bh });
       else w = window.open('', 'maPip', `width=${bw},height=${bh}`);
     } catch (e) { w = window.open('', 'maPip', `width=${bw},height=${bh}`); }
     if (!w) { log('알림 막대를 열지 못했어요 (팝업 차단?)', 'warn'); return; }
     const d = w.document;
+    d.addEventListener('pointerdown', fitPip, true);
     d.title = '알리미 상태';
     const style = d.createElement('style');
     style.textContent = PIP_CSS;
@@ -3002,6 +3014,7 @@ body.rune #fr{animation-name:fr}
       const fl = cur && (cur.kind === 'lie' || cur.kind === 'rune') ? `flash-${cur.kind}` : '';
       if (cur) { a.className = ''; a.textContent = fl ? cur.msg : `${cur.msg} — 눌러서 확인`; }
       else if (ready.pipWarn) { a.className = 'warn'; a.textContent = ready.pipWarn; } // 화면이 까맣거나 게임이 가려졌을 때 (소리 없이 글만)
+      else if (pipBig()) { a.className = 'warn'; a.textContent = '여기를 한 번 누르면 얇은 막대로 줄어들어요'; }
       else { a.className = 'none'; a.textContent = '알림 없음 · 막대를 화면 위·아래 가장자리로 끌어다 두세요'; }
       if (d.body.className !== fl) d.body.className = fl;
     } catch (e) { pipWin = null; }
@@ -3911,6 +3924,7 @@ body.rune #fr{animation-name:fr}
     });
     const unlock = () => { ensureAudio(); };
     document.addEventListener('pointerdown', unlock, { once: true, capture: true });
+    document.addEventListener('pointerdown', () => { if (pipWin) fitPip(); }, true); // 막대가 크게 열렸으면 알리미 창 클릭으로도 줄이기
     document.addEventListener('keydown', unlock, { once: true, capture: true });
   }
 
@@ -3949,7 +3963,7 @@ body.rune #fr{animation-name:fr}
       // 알리미 창을 처음 클릭하면 알림 막대(항상 맨 위, 알림 때 번쩍)를 열어요. 크롬이 이 창은 클릭 없이 못 열게 해서 하루 한 번 클릭.
       // 누워서 노트북: 메이플 위에 떠요. 책상 메인 컴: 큰 알림 창은 '지금 쓰고 있는 창' 뒤에 깔릴 수 있어서(윈도우 규칙, 시험함)
       // 항상 맨 위인 이 창을 서브 모니터 구석에 같이 두면 어떤 창을 쓰고 있어도 보여요.
-      log('알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위, 화면 위·아래 가장자리에 끌어다 두면 그 자리를 기억해요)');
+      log('알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위). 크게 뜨면 그 창을 한 번 더 누르면 얇은 막대로 줄어요 → 화면 위·아래 가장자리로 끌어다 두세요');
       // 첫 클릭은 알림 막대만 열어요. 같은 클릭으로 '창 관리' 권한까지 물었더니 막대가 클릭을 먼저 써 버려서 권한 창이 안 떴어요
       // (12-08 PC: "창 관리 권한이 없어서 화면 목록을 못 읽었어요"). 권한은 준비 상태 줄의 [허용하기] 버튼으로 따로 물어요
       document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
