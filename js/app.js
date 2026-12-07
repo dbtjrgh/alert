@@ -158,8 +158,27 @@
     // 탭 공유 + 창 공유(12-07 시험: 평소 크롬 창째로 고른 경우 'window') 둘 다. 게임 창만 고른 경우엔 화면 전체가 움직여서 자를 곳이 없으면 안 잘라요
     return surf === 'browser' || surf === 'window';
   }
-  function cropReset() { crop.rect = null; crop.cand = null; crop.cnt = null; crop.prev = null; crop.n = 0; crop.lastSample = 0; crop.lastDecide = 0; crop.why = ''; crop.edge = null; }
-  window.__maCrop = () => ({ wanted: cropWanted(), rect: crop.rect, cand: crop.cand, why: crop.why, fit: crop.fit || null, n: crop.n, full: [src.fullW || 0, src.fullH || 0], seen: [src.w, src.h] });
+  function cropReset() { crop.rect = null; crop.cand = null; crop.cnt = null; crop.prev = null; crop.n = 0; crop.lastSample = 0; crop.lastDecide = 0; crop.why = ''; crop.edge = null; crop.full = false; crop.fullHit = 0; crop.fullMiss = 0; crop.setAt = 0; crop.badRect = null; crop.badUntil = 0; }
+  window.__maCrop = () => ({ wanted: cropWanted(), rect: crop.rect, cand: crop.cand, why: crop.why, fit: crop.fit || null, n: crop.n, full: [src.fullW || 0, src.fullH || 0], seen: [src.w, src.h], whole: !!crop.full, bad: crop.badRect });
+  // 미니맵 안 내 캐릭터(노란 점) 픽셀 수. view = 원본(탭) 안에서 '게임 화면'으로 볼 부분 — 미니맵 영역(노트북 화면 기준)을 그 크기에 비례해 옮겨서 세요.
+  // 방송 자리가 맞는지 확인하는 데 써요 (사용자 12-08: "계속 못 잡으면 다시 잡아 주는 시스템"). 미니맵 영역이 없으면 -1
+  const yv = { cv: null, cx: null };
+  function yellowIn(img, view) {
+    const roi = S.minimap.roi, ref = S.minimap.ref;
+    if (!roi || !ref || !ref.w || !ref.h || !view.w || !view.h) return -1;
+    const fx = view.w / ref.w, fy = view.h / ref.h;
+    const sw = roi.w * fx, sh = roi.h * fy;
+    if (sw < 8 || sh < 4) return -1;
+    const W = Math.max(8, Math.round(roi.w)), H = Math.max(4, Math.round(roi.h));
+    if (!yv.cv) { yv.cv = document.createElement('canvas'); yv.cx = yv.cv.getContext('2d', { willReadFrequently: true }); }
+    if (yv.cv.width !== W || yv.cv.height !== H) { yv.cv.width = W; yv.cv.height = H; }
+    yv.cx.imageSmoothingEnabled = false; // 줄일 때 노란 점 색이 섞여 흐려지지 않게
+    try { yv.cx.drawImage(img, view.x + roi.x * fx, view.y + roi.y * fy, sw, sh, 0, 0, W, H); } catch (e) { return -1; }
+    const d = yv.cx.getImageData(0, 0, W, H).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) { const R = d[i], G = d[i + 1], B = d[i + 2]; if (R >= 190 && G >= 170 && B <= 110 && R - B >= 90 && G - B >= 70) n++; }
+    return n;
+  }
   function cropSample(img, w, h) {
     if (!cropWanted()) { if (crop.rect) { crop.rect = null; log('방송 부분만 보기를 껐어요 (탭 전체를 봐요)'); resetDetectors(); } return; }
     const now = Date.now();
@@ -181,6 +200,29 @@
     if (now - crop.lastDecide < CROP.DECIDE || crop.n < 10) return;
     crop.lastDecide = now;
     try { crop.ex.drawImage(img, 0, 0, CROP.EW, CROP.EH); } catch (e) { return; }
+    // ① 탭 전체를 게임 화면으로 볼 때 미니맵에 내 캐릭터가 보이면(두 번 연속) → 디스코드가 방송을 화면 가득 보여 주는 중이에요.
+    //    그때는 자르지 않고 통째로 봐요. 그 상태에서 1분 넘게(8번) 안 보이면 다시 방송 자리를 찾아요.
+    const yFull = yellowIn(img, { x: 0, y: 0, w, h });
+    if (yFull >= 3) crop.fullHit = (crop.fullHit || 0) + 1; else crop.fullHit = 0;
+    if (crop.full) {
+      if (yFull >= 3) crop.fullMiss = 0;
+      else if (++crop.fullMiss >= 8) { crop.full = false; crop.fullMiss = 0; log('방송이 화면 가득이 아니게 됐어요 — 방송 자리를 다시 찾아요'); resetDetectors(); }
+      if (crop.full) { crop.cnt.fill(0); crop.n = 0; crop.why = '화면 가득'; return; }
+    } else if (crop.fullHit >= 2 && (!crop.rect || yellowIn(img, crop.rect) < 3)) {
+      crop.full = true; crop.fullMiss = 0; crop.rect = null; crop.cand = null; crop.edge = null;
+      crop.cnt.fill(0); crop.n = 0; crop.why = '화면 가득';
+      log('디스코드가 방송을 화면 가득 보여 주고 있어요 — 자르지 않고 통째로 봐요 (미니맵에서 내 캐릭터 확인)', 'ok');
+      resetDetectors();
+      return;
+    }
+    // ② 잘라 낸 자리에서 1분 30초 넘게 내 캐릭터가 한 번도 안 보이면 자리가 틀린 걸로 보고 버린 뒤 다시 찾아요.
+    //    같은 자리는 3분 동안 안 쓰고, 3분 뒤 또 나오면 그때는 받아들여요(그래도 안 보이면 미니맵 자리가 틀린 거라 '미니맵 다시 지정' 안내로 넘어가요)
+    if (crop.rect && crop.rect.fw === w && crop.rect.fh === h && S.minimap.roi && crop.setAt && now - crop.setAt > 90000 && !(mm.selfSeenAt >= crop.setAt) && !crop.rect.tried) {
+      crop.badRect = crop.rect; crop.badUntil = now + 180000;
+      log(`방송 자리(${crop.rect.w}×${crop.rect.h})에서 미니맵의 내 캐릭터가 안 보여서 다시 찾아요`, 'warn');
+      crop.rect = null; crop.cand = null; crop.edge = null;
+      resetDetectors();
+    }
     // 이미 자리를 잡았으면, 방송 바깥 테두리(디스코드 화면)가 그대로인 동안은 안 바꿔요.
     // 게임 화면 가장자리가 검게 비는 순간(맵 끝 등)에 자리를 잘못 좁히는 걸 막아요 (12-05 시험에서 1602→1456 으로 좁아진 적 있음)
     // 다만 새로 찾은 자리가 지금 자리와 크게 다르면(겹침 75% 미만, 예: 채팅창이 방송 안쪽으로 열림) 그때도 다시 맞춰요.
@@ -204,8 +246,11 @@
     const same = (a, b) => a && b && Math.abs(a.x - b.x) <= w * 0.01 && Math.abs(a.y - b.y) <= h * 0.01 && Math.abs(a.w - b.w) <= w * 0.015 && Math.abs(a.h - b.h) <= h * 0.015;
     if (crop.rect && same(r, crop.rect)) { crop.cand = null; crop.edge = cropEdgeSig(crop.rect, w, h); return; }
     if (same(r, crop.cand)) {
+      const wasBad = crop.badRect && same(r, crop.badRect);
+      if (wasBad && now < crop.badUntil) { crop.cand = null; crop.why = '방금 버린 자리'; return; }
       const first = !crop.rect;
-      crop.rect = { ...r, fw: w, fh: h }; crop.cand = null;
+      crop.rect = { ...r, fw: w, fh: h, tried: !!wasBad }; crop.cand = null; crop.setAt = now;
+      if (wasBad) crop.badRect = null;
       crop.edge = cropEdgeSig(crop.rect, w, h);
       log(first ? `방송 화면 자리를 찾았어요: 탭 ${w}×${h} 안의 ${r.w}×${r.h} (그 부분만 봐요)` : `방송 화면 자리가 바뀌어서 다시 맞췄어요: ${r.w}×${r.h}`, 'ok');
       resetDetectors();
@@ -283,7 +328,10 @@
         return m ? s / m : 0;
       };
       let best = null;
-      for (const a of [16 / 9, 1.6]) {
+      // 12-08 실제 메인 컴: 디스코드가 방송을 화면 가득 보여 줄 때 게임 화면 안쪽을 16:10(1520×952)으로 잘못 잘랐어요.
+      // 미니맵을 맞춘 화면 비율(노트북 1920×1080 → 16:9)이 있으면 그 비율만 써요
+      const refA = S.minimap.ref && S.minimap.ref.w && S.minimap.ref.h ? S.minimap.ref.w / S.minimap.ref.h : 0;
+      for (const a of refA ? [refA] : [16 / 9, 1.6]) {
         const hRows = Math.round((wpx / a) * EH / fh);
         if (hRows < 20 || hRows > EH) continue;
         const lo = Math.max(0, Math.min(T, B - hRows + 1) - 8), hi = Math.min(EH - hRows, Math.max(T, B - hRows + 1) + 8);
@@ -307,7 +355,8 @@
     if (w > fw * 0.97 && h > fh * 0.97) return null; // 거의 전부면 자를 필요 없음
     // (경계선으로 못 맞췄을 때만) 화면 비율 맞추기: 16:10 에 아주 가까우면(±3%) 16:10, 아니면 16:9 에 가까울 때(±12%) 16:9 로 — 가운데 기준으로 '넓혀서'
     const ar = w / h;
-    const want = fitted ? 0 : (Math.abs(ar / 1.6 - 1) < 0.03 ? 1.6 : (Math.abs(ar / (16 / 9) - 1) < 0.12 ? 16 / 9 : 0));
+    const refA2 = S.minimap.ref && S.minimap.ref.w && S.minimap.ref.h ? S.minimap.ref.w / S.minimap.ref.h : 0;
+    const want = fitted ? 0 : refA2 ? (Math.abs(ar / refA2 - 1) < 0.12 ? refA2 : 0) : (Math.abs(ar / 1.6 - 1) < 0.03 ? 1.6 : (Math.abs(ar / (16 / 9) - 1) < 0.12 ? 16 / 9 : 0));
     if (want) {
       if (ar < want) { const nw = h * want; x -= (nw - w) / 2; w = nw; } else { const nh = w / want; y -= (nh - h) / 2; h = nh; }
       if (x < 0) x = 0; if (y < 0) y = 0;
@@ -1435,7 +1484,8 @@
   const LIE_TALL = 1.25; // 상자 세로가 가로의 이 배수를 넘으면 거탐 창이 아니라고 봐요
   // 새 유형(도형·비올레타)은 더 엄격하게: 진짜 창은 0.73~0.93(도형 0.88, 비올레타 0.92~0.93, 비올레타 단계 0.73)인데
   // 마을 창 오탐은 몬스터 컬렉션 1.22(0.96점!), 가방 1.32~1.98 이었어요.
-  const LIE_TALL_NEW = 1.1;
+  // 12-08 PC·노트북 시험: 인벤·스킬 창 오알림 8건이 새 유형으로 1.03~1.10 → 1.0 으로 낮춤 (진짜 새 유형은 0.73~0.93)
+  const LIE_TALL_NEW = 1.0;
   // 너무 납작한 상자도 거탐 창이 아니에요: 진짜는 가장 납작한 게 0.73(비올레타 단계)인데,
   // 오탐은 몬스터파크 하늘 0.33, 왼쪽 아래 채팅창 0.43 이었어요.
   const LIE_FLAT = 0.55;
@@ -1463,6 +1513,38 @@
     const k = src.w / sw, left = screen.availLeft || 0, top = screen.availTop || 0;
     return { x: (window.screenX - left) * dpr * k, y: (window.screenY - top) * dpr * k, w: window.outerWidth * dpr * k, h: window.outerHeight * dpr * k };
   }
+  // 흰 바탕 글자 화면(Claude 앱·웹 문서 등)인지: 상자 안이 60% 넘게 흰색이고, 상자를 두 배로 넓힌 둘레까지 60% 넘게 흰색이면
+  // (12-08 노트북: 화면에 띄워 둔 Claude 앱 글자를 0.91 로 오알림). 줄일 때 섞이지 않게 점을 찍듯 48×48 로 뽑아 세요
+  const docCv = document.createElement('canvas'); docCv.width = 48; docCv.height = 48;
+  const docCx = docCv.getContext('2d', { willReadFrequently: true });
+  // 상자 안에서 '밝은 무채색'(세 색이 모두 lo 이상이고 서로 spread 이내) 점의 비율
+  function grayFrac(x, y, w, h, lo, spread) {
+    const x0 = Math.max(0, Math.round(x)), y0 = Math.max(0, Math.round(y));
+    const x1 = Math.min(src.w, Math.round(x + w)), y1 = Math.min(src.h, Math.round(y + h));
+    if (x1 - x0 < 4 || y1 - y0 < 4) return 0;
+    docCx.imageSmoothingEnabled = false;
+    try { docCx.drawImage(fc, x0, y0, x1 - x0, y1 - y0, 0, 0, 48, 48); } catch (e) { return 0; }
+    const d = docCx.getImageData(0, 0, 48, 48).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b); if (mn >= lo && mx - mn <= spread) n++; }
+    return n / 2304;
+  }
+  const whiteFrac = (x, y, w, h) => grayFrac(x, y, w, h, 225, 25);
+  // 게임 UI 창(인벤토리·스킬 등)인지: 상자 안에 밝은 회색·흰 칸이 많으면 (12-08 PC·노트북 시험: 인벤토리·스킬 창을 0.58~0.94 로 13번 오알림).
+  // 진짜 거탐 창(LIE DETECTOR)은 짙은 남색·청록 바탕이라 밝은 무채색이 거의 없어요. 사냥 중에도 늘 적용해요
+  // 실측(48×48): 오알림 인벤·스킬 창 0.62~0.80(5건)·0.31~0.35(7건), 진짜 거탐 클릭형·비올레타·예전 유형 0~0.09,
+  // 진짜 도형 예고 창 0.27~0.28(밝은 창이라 높음!) → 기준 0.5. 0.31~0.35 쪽은 모양(LIE_TALL_NEW 1.0)으로 빼요
+  const PANEL = { LO: 200, SPREAD: 22, FRAC: 0.5 };
+  const panelFrac = (d) => grayFrac(d.x, d.y, d.w, d.h, PANEL.LO, PANEL.SPREAD);
+  window.__maPanel = (b) => panelFrac(b);
+  const DOC = { IN: 0.6, RING: 0.6 };
+  function docLike(d) {
+    const inside = whiteFrac(d.x, d.y, d.w, d.h);
+    if (inside < DOC.IN) return null;
+    const around = whiteFrac(d.x - d.w / 2, d.y - d.h / 2, d.w * 2, d.h * 2);
+    return around >= DOC.RING ? { inside: +inside.toFixed(2), around: +around.toFixed(2) } : null;
+  }
+  window.__maDoc = (b) => { const r = docLike(b); return { r, inside: whiteFrac(b.x, b.y, b.w, b.h), around: whiteFrac(b.x - b.w / 2, b.y - b.h / 2, b.w * 2, b.h * 2) }; };
   function onLieResult(m, idx = 0) {
     const p = yolo.pending;
     if (!p || p.seq !== m.seq) { if (idx === 0 && (!p || p.need === 1)) yolo.busy = false; return; }
@@ -1522,9 +1604,25 @@
         if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
       }
     }
-    yolo.last = { best, ms, dets, skipped, tall, self, at: Date.now() };
+    // 밝은 회색 칸이 많은 게임 UI 창(인벤토리·스킬)의 상자는 빼요 — 늘
+    let panel = 0;
+    for (let i = dets.length - 1; i >= 0; i--) { const pf = panelFrac(dets[i]); dets[i].panel = +pf.toFixed(2); if (pf >= PANEL.FRAC) { dets.splice(i, 1); panel++; } }
+    if (panel) {
+      best = dets.reduce((a, d) => Math.max(a, d.score), 0);
+      if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
+    }
+    // 흰 바탕 글자 화면의 상자는 빼요. 지금 게임 화면이 아닐 때만(미니맵에서 내 캐릭터를 1분 넘게 못 봄) — 사냥 중 진짜 거탐은 그대로 알려요
+    let doc = 0;
+    if (dets.length && !inGameNow(Date.now())) {
+      for (let i = dets.length - 1; i >= 0; i--) if (docLike(dets[i])) { dets.splice(i, 1); doc++; }
+      if (doc) {
+        best = dets.reduce((a, d) => Math.max(a, d.score), 0);
+        if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
+      }
+    }
+    yolo.last = { best, ms, dets, skipped, tall, self, doc, panel, at: Date.now() };
     yolo.raw = rawDets; // 시험용: 거르기 전 상자 (window.__maLie 로 읽음)
-    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}${self ? ` · 알리미 창 안 ${self}곳 뺌` : ''}`;
+    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}${self ? ` · 알리미 창 안 ${self}곳 뺌` : ''}${panel ? ` · 가방·스킬 같은 창 ${panel}곳 뺌` : ''}${doc ? ` · 흰 글자 화면 ${doc}곳 뺌` : ''}`;
     if (src.mode === 'none') return;
 
     const thr = S.lie.threshold;
@@ -2303,6 +2401,15 @@
   // 감지할 때는 사용자가 누른 게 아니라서 팝업이 막히지 않아야 해요(메인 컴 바로가기의 크롬 옵션 --disable-popup-blocking).
   // 다른 모니터에 놓으려면 크롬 '창 관리' 권한이 필요해요('화면 목록' 버튼 한 번). 권한이 없으면 알리미 창이 있는 모니터에 떠요.
   const aw = { win: null, timer: 0 };
+  // 크롬 '창 관리' 권한 상태 (granted | prompt | denied | unsupported). 준비 상태에 '허용하기' 버튼을 보여 주려고 기억해요
+  const winPerm = { state: '' };
+  (async () => {
+    try {
+      const st = await navigator.permissions.query({ name: 'window-management' });
+      winPerm.state = st.state;
+      st.onchange = () => { winPerm.state = st.state; if (st.state === 'granted') fillPopupScreens(false); };
+    } catch (e) { winPerm.state = 'unsupported'; }
+  })();
   const screenKey = (s) => `${s.label || '화면'} ${s.width}×${s.height} (${s.left},${s.top})`;
   async function screenDetailsIfAllowed(ask) {
     if (!('getScreenDetails' in window)) return null;
@@ -2648,7 +2755,7 @@ body.rune #fr{animation-name:fr}
     if (src.mode === 'none') out.screen = ['idle', '없음'];
     else if (src.mode === 'image') out.screen = ['warn', '스크린샷 시험'];
     else if (Date.now() - src.lastFrameAt > 5000) out.screen = ['warn', '변화 없음'];
-    else out.screen = ['ok', src.w ? `${src.w}×${src.h}${crop.rect ? ' (방송 부분)' : (cropWanted() ? ' (방송 찾는 중)' : '')}` : '받는 중'];
+    else out.screen = ['ok', src.w ? `${src.w}×${src.h}${crop.rect ? ' (방송 부분)' : crop.full ? ' (방송 화면 가득)' : (cropWanted() ? ' (방송 찾는 중)' : '')}` : '받는 중'];
     return out;
   }
   // ───────────── 준비 상태 (사용자 12-07: 처음 쓰는 사람도 한눈에, 부캐 첫 시험용) ─────────────
@@ -2680,6 +2787,7 @@ body.rune #fr{animation-name:fr}
     it.push(live ? ['ok', '화면 받는 중'] : ['warn', '화면을 아직 안 봐요', '화면 공유 시작', () => startShare()]);
     if (live && cropWanted()) {
       if (crop.rect) it.push(['ok', '방송 화면 찾음']);
+      else if (crop.full) it.push(['ok', '방송 화면 찾음 (화면 가득)']);
       else if (Date.now() - ready.shareSince > 30000) it.push(['warn', '방송을 못 찾았어요 — 디스코드에서 방송을 크게 띄워 주세요']);
       else it.push(['warn', '방송 화면 찾는 중…']);
     }
@@ -2692,7 +2800,7 @@ body.rune #fr{animation-name:fr}
       const odd = crop.rect ? Math.abs((crop.rect.w / crop.rect.h) / (16 / 9) - 1) > 0.06 && Math.abs((crop.rect.w / crop.rect.h) / 1.6 - 1) > 0.04 : false;
       // 화면을 1분 넘게 봤는데 미니맵 안에 내 캐릭터(노란 점)가 한 번도 안 보이면 자리가 어긋난 걸로 봐요
       const since = Math.max(ready.shareSince || 0, mm.roiSetAt || 0);
-      const lost = live && roi && since && Date.now() - since > 60000 && Date.now() - (mm.selfSeenAt || 0) > 60000 && (!cropWanted() || crop.rect);
+      const lost = live && roi && since && Date.now() - since > 60000 && Date.now() - (mm.selfSeenAt || 0) > 60000 && (!cropWanted() || crop.rect || crop.full);
       if (!roi) it.push(['warn', '미니맵 위치가 필요해요', '미니맵 지정', () => setMode('roi-mini')]);
       else if (live && src.w && ref && !crop.rect && (Math.abs(src.w - ref.w) > ref.w * 0.02 || Math.abs(src.h - ref.h) > ref.h * 0.02)) it.push(['warn', `화면 크기(${src.w}×${src.h})가 달라요 — 미니맵 다시 지정`, '미니맵 지정', () => setMode('roi-mini')]);
       else if (odd) it.push(['warn', '방송 자리가 이상해요 — 미니맵이 어긋날 수 있어요', '미니맵 지정', () => setMode('roi-mini')]);
@@ -2700,9 +2808,17 @@ body.rune #fr{animation-name:fr}
       // (사용자 12-07: "노트북에서 확인하면서 메이플 할 거면 창이 뒤로 가 있어도…" → 전체 화면 공유는 보이는 것만 봐서, 가려지면 바로 알려 줘요)
       else if (lost && mm.selfSeenAt >= since) { ready.gameHidden = true; it.push(['warn', '게임 화면이 안 보여요 — 메이플이 가려졌거나 꺼졌어요. 메이플을 맨 앞에 두세요']); if (!ready.pipWarn) ready.pipWarn = '게임 화면이 안 보여요 — 메이플을 맨 앞에 두세요 (가려지면 거탐을 못 봐요)'; }
       else if (lost) { ready.mmLost = true; it.push(['warn', '미니맵에서 내 캐릭터(노란 점)가 안 보여요 — 미니맵 다시 지정', '미니맵 지정', () => setMode('roi-mini')]); if (!ready.pipWarn) ready.pipWarn = '미니맵을 못 찾겠어요 — 알리미 창에서 [미니맵 지정]'; }
-      else it.push(['ok', '미니맵 맞춤']);
+      // 12-08 PC 시험: 방송 자리를 잘못 잡아 미니맵 네모가 엉뚱한 곳인데도 '맞춤'으로 떴어요 → 이번에 내 캐릭터를 실제로 봤을 때만 '맞음'
+      else if (live && !(mm.selfSeenAt && mm.selfSeenAt >= since)) it.push(['warn', '미니맵 확인 중… — 게임 화면 미니맵에서 내 캐릭터(노란 점)를 찾고 있어요']);
+      else it.push(['ok', live ? '미니맵 맞음 (내 캐릭터 보임)' : '미니맵 지정됨']);
     }
     it.push(pipWin ? ['ok', '알림 막대 열림'] : ['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
+    // 서브 모니터 큰 알림 창 (PC 기본으로 켜짐, 사용자 12-08 "기본적으로 다 해놔"): 크롬 권한은 사람이 한 번 눌러야만 줄 수 있어요
+    if (S.alerts.popup && S.alerts.popup.enabled && winPerm.state && winPerm.state !== 'unsupported') {
+      if (winPerm.state === 'granted') it.push(['ok', '큰 알림 창: 서브 모니터']);
+      else if (winPerm.state === 'denied') it.push(['warn', '큰 알림 창 권한이 막혀 있어요 — 알리미 창이 있는 모니터에 떠요']);
+      else it.push(['warn', '큰 알림 창을 서브 모니터에 띄우려면 크롬 권한이 필요해요', '허용하기', () => fillPopupScreens(true)]);
+    }
     if (actx && actx.state !== 'running') it.push(['warn', '소리가 막혀 있어요', '소리 켜기', () => { ensureAudio(); playSound('soft'); }]);
     else it.push(['ok', '소리 켜짐']);
     return it;
@@ -3542,6 +3658,13 @@ body.rune #fr{animation-name:fr}
           log(`기본 설정을 넣었어요 (${preset === 'pc' ? 'PC' : '노트북'}용: 미니맵 영역·룬·거탐 기준·소리${preset === 'pc' ? '·서브 모니터 큰 알림 창' : ''})`, 'ok');
         } catch (e) { log('기본 설정을 받지 못했어요 (인터넷 확인). 다음에 열 때 다시 해요', 'warn'); }
       }
+      // PC 는 서브 모니터 큰 알림 창을 기본으로 켜요 (사용자 12-08 "기본적으로 다 해놔"). 이미 쓰던 PC 에도 한 번만 — 그 뒤에 직접 끄면 그대로 둬요
+      let popOn = '';
+      try { popOn = localStorage.getItem('ma.popupDefault') || ''; } catch (e) { popOn = ''; }
+      if (preset === 'pc' && !popOn) {
+        if (!S.alerts.popup.enabled) { S.alerts.popup.enabled = true; saveSettings(); bindAll(); log('서브 모니터 큰 알림 창을 켰어요 (PC 기본)', 'ok'); }
+        try { localStorage.setItem('ma.popupDefault', '1'); } catch (e) { /* 무시 */ }
+      }
     }
     if (/^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/.test(code) && S.collect.share.code !== code) {
       S.collect.share.code = code; S.collect.share.enabled = true; saveSettings(); bindAll(); updShareStat();
@@ -3747,7 +3870,11 @@ body.rune #fr{animation-name:fr}
       // 누워서 노트북: 메이플 위에 떠요. 책상 메인 컴: 큰 알림 창은 '지금 쓰고 있는 창' 뒤에 깔릴 수 있어서(윈도우 규칙, 시험함)
       // 항상 맨 위인 이 창을 서브 모니터 구석에 같이 두면 어떤 창을 쓰고 있어도 보여요.
       log('알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위, 화면 위·아래 가장자리에 끌어다 두면 그 자리를 기억해요)');
-      document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
+      // PC(큰 알림 창 켜짐)면 같은 클릭으로 크롬 '창 관리' 권한도 물어요 — 크롬이 물으면 [허용] 한 번이면 그다음부턴 저절로 서브 모니터에 떠요
+      document.addEventListener('pointerdown', () => {
+        if (!pipWin) openPip();
+        if (S.alerts.popup && S.alerts.popup.enabled && winPerm.state === 'prompt') fillPopupScreens(true);
+      }, { once: true, capture: true });
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
     } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
   }
