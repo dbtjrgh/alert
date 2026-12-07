@@ -2422,6 +2422,12 @@ body.rune #fr{animation-name:fr}
     cur = { kind, key, msg, prio: K.prio, at: t, until: t + (Number(S.alerts.loopSec) || 20) * 1000, every, next: every ? t + every : Infinity, opts };
     // 거탐·룬 효과음은 시간이 아니라 횟수로: 정확히 alerts.repeat 번(기본 3번) 울려요 (사용자 요청)
     if ((kind === 'lie' || kind === 'rune') && every) cur.left = Math.max(1, Math.round(Number(S.alerts.repeat) || 3)) - 1;
+    // 효과음이 다 울리고 나면 알림 창·막대·윈도우 알림이 저절로 닫혀요 (사용자 12-07 "자동으로 닫혀야지").
+    // 소리 없는 알림(끊김 안내·소리 끔)은 8초 뒤에 닫혀요. 확인을 누르면 그 전에 바로 닫혀요.
+    if (!every) cur.closeAt = t + (!mute && soundOf(kind) ? 2000 : 8000);
+    else if (cur.left != null) cur.closeAt = cur.left > 0 ? Infinity : t + every + 400; // 마지막 소리에서 다시 정해요
+    else cur.closeAt = cur.until + every + 400;
+    $('alertBar').classList.remove('past');
     $('alertMsg').textContent = msg;
     $('alertTime').textContent = hms(new Date(t));
     renderFeedback(kind, opts);
@@ -2436,13 +2442,34 @@ body.rune #fr{animation-name:fr}
     return true;
   }
 
+  // 효과음이 끝나서 저절로 닫힐 때: 큰 알림 창·알림 막대 번쩍임·윈도우 알림은 닫고, 거탐·룬처럼 '맞아요/오알림'을
+  // 물을 게 있으면 알리미 창 안에만 차분한 '지난 알림' 줄로 남겨요 (안 눌러도 돼요. 누르면 배우는 데 써요)
+  function autoCloseAlert() {
+    const c = cur;
+    closeAlertWin();
+    if (S.alerts.flash && ['lie', 'rune', 'janus'].includes(c.kind)) requestFlash('stop', 1);
+    cur = null;
+    document.title = baseTitle;
+    for (const n of openNotifs) { try { n.close(); } catch (e) { /* 무시 */ } }
+    openNotifs.clear();
+    if (c.opts && (c.opts.feedback === 'lie' || c.opts.feedback === 'rune') && $('alertFeedback').children.length) {
+      $('alertBar').classList.add('past');
+      $('alertMsg').textContent = `지난 알림: ${c.msg} — 맞았는지 눌러 주면 배워요`;
+    } else {
+      $('alertBar').hidden = true;
+      $('alertFeedback').innerHTML = '';
+    }
+    updPip();
+  }
+
   function ackAlert() {
     closeAlertWin();
+    $('alertBar').hidden = true;
+    $('alertBar').classList.remove('past');
+    $('alertFeedback').innerHTML = '';
     if (!cur) return;
     if (S.alerts.flash && ['lie', 'rune', 'janus'].includes(cur.kind)) requestFlash('stop', 1);
     cur = null;
-    $('alertBar').hidden = true;
-    $('alertFeedback').innerHTML = '';
     document.title = baseTitle;
     try { speechSynthesis.cancel(); } catch (e) { /* 무시 */ }
     for (const n of openNotifs) { try { n.close(); } catch (e) { /* 무시 */ } }
@@ -2496,11 +2523,12 @@ body.rune #fr{animation-name:fr}
   function tickAlerts(now) {
     if (!cur) return;
     if (cur.left != null) {
-      if (cur.left > 0 && now >= cur.next) { playSound(soundOf(cur.kind)); cur.left--; cur.next = now + cur.every; }
+      if (cur.left > 0 && now >= cur.next) { playSound(soundOf(cur.kind)); cur.left--; cur.next = now + cur.every; if (cur.left === 0) cur.closeAt = now + cur.every + 400; }
     } else if (cur.every && now >= cur.next && now < cur.until) {
       playSound(soundOf(cur.kind));
       cur.next = now + cur.every;
     }
+    if (now >= (cur.closeAt || Infinity)) { autoCloseAlert(); return; }
     const on = Math.floor(now / 1000) % 2 === 0;
     document.title = on ? `🔴 ${cur.msg}` : baseTitle;
   }
@@ -3578,10 +3606,10 @@ body.rune #fr{animation-name:fr}
       requestFlash('lie', 2);
       setTimeout(() => requestFlash('rune', 2), 2300);
     };
-    $('btnTestAlert').onclick = () => { ensureAudio(); fireAlert('system', 'test', '알림 시험이에요. 확인을 눌러 주세요', { force: true }); };
+    $('btnTestAlert').onclick = () => { ensureAudio(); fireAlert('system', 'test', '알림 시험이에요', { force: true }); };
     // 거탐·룬 알림을 실제와 같은 경로로 울려요 (학습 데이터·거탐기록·휴대폰 전송은 안 해요)
-    $('btnTestLie').onclick = () => { ensureAudio(); fireAlert('lie', 'test-lie', '거탐 알림 시험이에요. 확인을 눌러 주세요', { force: true, noShot: true, noPhone: true }); };
-    $('btnTestRune').onclick = () => { ensureAudio(); fireAlert('rune', 'test-rune', '룬 알림 시험이에요. 확인을 눌러 주세요', { force: true, noShot: true, noPhone: true }); };
+    $('btnTestLie').onclick = () => { ensureAudio(); fireAlert('lie', 'test-lie', '거탐 알림 시험이에요', { force: true, noShot: true, noPhone: true }); };
+    $('btnTestRune').onclick = () => { ensureAudio(); fireAlert('rune', 'test-rune', '룬 알림 시험이에요', { force: true, noShot: true, noPhone: true }); };
     // 10초 뒤 시험 (사용자 12-07: 창을 최소화해도 소리·화면이 나오는지). 창이 내려가 있으면 크롬이 타이머를 1초 단위로 늦출 수 있어서 1초쯤 늦을 수 있어요
     // (실제 감지는 tick 워커로 돌아서 이 늦춤을 안 받아요)
     const later = (kind, msg) => {
@@ -3590,8 +3618,8 @@ body.rune #fr{animation-name:fr}
       log(`${kind === 'lie' ? '거탐' : '룬'} 시험이 10초 뒤에 울려요. 지금 창을 내려 두세요`, 'ok');
       const chk = setInterval(() => { if (Date.now() >= at) { clearInterval(chk); fireAlert(kind, `test-${kind}-later`, msg, { force: true, noShot: true, noPhone: true }); } }, 250);
     };
-    if ($('btnTestLieLater')) $('btnTestLieLater').onclick = () => later('lie', '거탐 시험 (10초 뒤)이에요. 확인을 눌러 주세요');
-    if ($('btnTestRuneLater')) $('btnTestRuneLater').onclick = () => later('rune', '룬 시험 (10초 뒤)이에요. 확인을 눌러 주세요');
+    if ($('btnTestLieLater')) $('btnTestLieLater').onclick = () => later('lie', '거탐 시험 (10초 뒤)이에요');
+    if ($('btnTestRuneLater')) $('btnTestRuneLater').onclick = () => later('rune', '룬 시험 (10초 뒤)이에요');
     $('btnNotifPerm').onclick = async () => {
       if (!('Notification' in window)) return updNotifState();
       try { await Notification.requestPermission(); } catch (e) { /* 무시 */ }
