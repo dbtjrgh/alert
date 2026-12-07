@@ -51,7 +51,7 @@
   // ───────────────────────── 설정 ─────────────────────────
   const DEFAULTS = {
     scanMs: 250,
-    minimap: { roi: null, ref: null },
+    minimap: { roi: null, ref: null, auto: true }, // auto: 미니맵 흰 테두리를 찾아 영역을 저절로 맞춤 (12-08)
     rules: {
       // repeatSec: 알림이 울린 룬을 안 먹으면 다시 알림(0=끔), arriveSec: 맵 이동 직후 이 시간 안에 보이는 룬(이미 있던 룬)은 안 울림(0=끔)
       rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20 },
@@ -1164,7 +1164,85 @@
     runeCnn.worker.postMessage({ type: 'run', seq: runeCnn.seq, n: blobs.length, size: runeCnn.size, data: data.buffer }, [data.buffer]);
   }
 
+  // ── 미니맵 자동 찾기 (사용자 12-08 "미니맵 위치를 자꾸 잘못 잡아") ──
+  // 메이플 미니맵은 맵마다 크기가 달라서, 한 맵에서 잡은 영역이 다른 맵에선 어긋나요(그러면 룬을 못 봐요).
+  // 미니맵 그림 둘레의 흰 테두리(위·아래 가로줄 + 좌·우 세로줄)를 화면 왼쪽 위에서 찾아요.
+  // 실측(탈라하트 1920×1080): 위 96~97줄, 아래 220~221줄, x 12~274, 세 색 모두 170 이상·차이 45 이하
+  const MMF = { EVERY: 3000, LO: 170, SPREAD: 45 };
+  const mmf = { last: 0, cand: null, found: null };
+  // 순수 함수: img = 화면 왼쪽 위 부분 ImageData, fh = 전체 화면 높이. 미니맵 영역(테두리 안쪽) 또는 null
+  function findMinimapIn(img, fh) {
+    const W = img.width, H = img.height, d = img.data, s = fh / 1080;
+    // 2 = 흰색(세 색 170 이상·차이 45 이하), 1 = 흐린 흰색(130 이상·차이 60 이하). 가로줄은 2 로 찾고, 세로줄 확인은 1 까지 봐요
+    // (방송·작은 화면에선 화면 끝 세로줄이 압축으로 어두워져요: 800×450 실측 왼쪽 145, 오른쪽 205)
+    const white = new Uint8Array(W * H);
+    for (let i = 0, j = 0; i < white.length; i++, j += 4) {
+      const r = d[j], g = d[j + 1], b = d[j + 2];
+      const mn = r < g ? (r < b ? r : b) : (g < b ? g : b), mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+      if (mn >= MMF.LO && mx - mn <= MMF.SPREAD) white[i] = 2; else if (mn >= 130 && mx - mn <= 60) white[i] = 1;
+    }
+    const minLen = Math.max(40, Math.round(60 * s)), rows = [];
+    for (let y = 0; y < H; y++) {
+      let best = 0, bx = 0, run = 0;
+      const o = y * W;
+      for (let x = 0; x < W; x++) { if (white[o + x] === 2) { if (++run > best) { best = run; bx = x - run + 1; } } else run = 0; }
+      if (best >= minLen) rows.push({ y, x0: bx, x1: bx + best - 1 });
+    }
+    if (rows.length > 300) return null; // 흰 화면·흰 창이 크게 덮고 있음
+    const tol = Math.max(3, Math.round(4 * s));
+    const colFrac = (x, y0, y1) => { if (x < 0 || x >= W) return 0; let n = 0; for (let y = y0; y <= y1; y++) if (white[y * W + x]) n++; return n / Math.max(1, y1 - y0 + 1); };
+    const colBest = (xc, y0, y1) => { let bf = 0, bxx = xc; for (let x = xc - tol * 2; x <= xc + tol * 2; x++) { const f = colFrac(x, y0, y1); if (f > bf) { bf = f; bxx = x; } } return { f: bf, x: bxx }; };
+    let best = null;
+    for (let a = 0; a < rows.length; a++) for (let b = a + 1; b < rows.length; b++) {
+      const A = rows[a], B = rows[b], hgt = B.y - A.y;
+      if (hgt < 30 * s || hgt > 520 * s) continue;
+      if (Math.abs(A.x0 - B.x0) > tol || Math.abs(A.x1 - B.x1) > tol) continue;
+      // 미니맵은 화면 왼쪽 끝 위쪽에 붙어 있어요 (실측 왼쪽 12px, 위 41~97px). 가운데 창 안의 흰 칸(몬스터 컬렉션)·창 제목줄은 빼요
+      if (Math.min(A.x0, B.x0) > 60 * s || A.y > 260 * s) continue;
+      const L = colBest(Math.min(A.x0, B.x0), A.y + 2, B.y - 2), R = colBest(Math.max(A.x1, B.x1), A.y + 2, B.y - 2);
+      if (L.f < 0.75 || R.f < 0.75 || R.x - L.x < 80 * s) continue;
+      const area = (R.x - L.x) * hgt;
+      if (best && area <= best.area) continue;
+      // 테두리 안이 흰색투성이면(흰 창·문서) 미니맵이 아니에요
+      let wn = 0, wt = 0;
+      for (let y = A.y + 4; y < B.y - 4; y += 3) for (let x = L.x + 4; x < R.x - 4; x += 3) { wt++; if (white[y * W + x] === 2) wn++; }
+      if (wt && wn / wt > 0.3) continue;
+      best = { x0: L.x, x1: R.x, y0: A.y, y1: B.y, area };
+    }
+    if (!best) return null;
+    const pad = Math.max(2, Math.round(3 * s));
+    return { x: best.x0 + 1, y: best.y0 + pad, w: best.x1 - best.x0 - 1, h: best.y1 - best.y0 - pad * 2 };
+  }
+  window.__maFindMm = (el) => { // 시험용: 그림 하나에서 찾기
+    const c = document.createElement('canvas'); c.width = el.naturalWidth || el.width; c.height = el.naturalHeight || el.height;
+    const x = c.getContext('2d'); x.drawImage(el, 0, 0);
+    const W = Math.round(c.width * 0.5), H = Math.round(c.height * 0.55);
+    return findMinimapIn(x.getImageData(0, 0, W, H), c.height);
+  };
+  function autoMinimap() {
+    if (S.minimap.auto === false || !src.w || !src.h || src.mode === 'none') return;
+    const now = Date.now();
+    if (now - mmf.last < MMF.EVERY) return;
+    mmf.last = now;
+    if (cropWanted() && !crop.rect && !crop.full) return; // 방송 자리를 찾는 중엔 기다려요
+    let img;
+    try { img = fctx.getImageData(0, 0, Math.round(src.w * 0.5), Math.round(src.h * 0.55)); } catch (e) { return; }
+    const f = findMinimapIn(img, src.h);
+    if (!f) { mmf.cand = null; return; }
+    const tol = Math.max(3, Math.round(4 * src.h / 1080));
+    const near = (a, b) => a && b && Math.abs(a.x - b.x) <= tol && Math.abs(a.y - b.y) <= tol && Math.abs(a.w - b.w) <= tol && Math.abs(a.h - b.h) <= tol;
+    if (!near(f, mmf.cand)) { mmf.cand = f; return; } // 두 번 연속 같은 자리일 때만
+    mmf.found = { ...f, fw: src.w, fh: src.h, at: now };
+    const cur = getRoi(S.minimap, '');
+    if (near(f, cur)) return;
+    S.minimap.roi = { x: f.x, y: f.y, w: f.w, h: f.h };
+    S.minimap.ref = { w: src.w, h: src.h };
+    saveSettings();
+    log(`미니맵 자리를 맞췄어요 (흰 테두리 찾음): ${f.w}×${f.h} (${f.x}, ${f.y})`, 'ok');
+  }
+
   function scanMinimap() {
+    autoMinimap();
     const r = getRoi(S.minimap, '미니맵 영역');
     mm.roi = r;
     if (!r) return;
@@ -2990,6 +3068,8 @@ body.rune #fr{animation-name:fr}
     const ref = { w: src.w, h: src.h };
     if (m === 'roi-mini') {
       S.minimap.roi = r; S.minimap.ref = ref;
+      // 직접 지정하면 자동 맞추기는 꺼요 (켜 두면 맵이 바뀔 때 다시 덮어써요). 미니맵 칸 체크로 다시 켤 수 있어요
+      if (S.minimap.auto !== false) { S.minimap.auto = false; log('직접 지정해서 미니맵 자동 맞추기를 껐어요 (미니맵 칸에서 다시 켤 수 있어요)'); bindAll(); }
       saveSettings();
       resetMinimap();
       mm.roiSetAt = Date.now(); mm.selfSeenAt = 0; ready.mmDismissed = false; // 새로 지정했으니 '안 보임' 판단을 처음부터
@@ -3543,7 +3623,7 @@ body.rune #fr{animation-name:fr}
       grabFrame();
       checkBlack(now);
       if (src.mode !== 'none' && src.w) {
-        if (now - mm.lastScan >= (S.scanMs || 250)) { mm.lastScan = now; if (S.minimap.roi) scanMinimap(); }
+        if (now - mm.lastScan >= (S.scanMs || 250)) { mm.lastScan = now; if (S.minimap.roi) scanMinimap(); else autoMinimap(); }
         if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= S.lie.interval * 1000) { yolo.lastRun = now; runLie(); }
         // 워커가 응답 없이 오래 걸리면 풀어 줘요
         if (yolo.busy && now - (yolo.busyAt || 0) > 15000) yolo.busy = false;
@@ -3870,11 +3950,9 @@ body.rune #fr{animation-name:fr}
       // 누워서 노트북: 메이플 위에 떠요. 책상 메인 컴: 큰 알림 창은 '지금 쓰고 있는 창' 뒤에 깔릴 수 있어서(윈도우 규칙, 시험함)
       // 항상 맨 위인 이 창을 서브 모니터 구석에 같이 두면 어떤 창을 쓰고 있어도 보여요.
       log('알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위, 화면 위·아래 가장자리에 끌어다 두면 그 자리를 기억해요)');
-      // PC(큰 알림 창 켜짐)면 같은 클릭으로 크롬 '창 관리' 권한도 물어요 — 크롬이 물으면 [허용] 한 번이면 그다음부턴 저절로 서브 모니터에 떠요
-      document.addEventListener('pointerdown', () => {
-        if (!pipWin) openPip();
-        if (S.alerts.popup && S.alerts.popup.enabled && winPerm.state === 'prompt') fillPopupScreens(true);
-      }, { once: true, capture: true });
+      // 첫 클릭은 알림 막대만 열어요. 같은 클릭으로 '창 관리' 권한까지 물었더니 막대가 클릭을 먼저 써 버려서 권한 창이 안 떴어요
+      // (12-08 PC: "창 관리 권한이 없어서 화면 목록을 못 읽었어요"). 권한은 준비 상태 줄의 [허용하기] 버튼으로 따로 물어요
+      document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
     } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
   }
