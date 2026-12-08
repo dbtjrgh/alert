@@ -57,6 +57,11 @@ header .sp { flex: 1; }
 .banner { margin: 12px 16px 0; padding: 10px 14px; border-radius: var(--radius); background: #3a2a12; border: 1px solid #6b4a17; color: #ffd9a0; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px; }
 @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
+/* 사용자 12-08: 왼쪽(화면 쪽)은 스크롤해도 제자리, 오른쪽 설정만 페이지와 같이 스크롤.
+   왼쪽이 창보다 길면 왼쪽 안에서만 따로 스크롤돼요. --hdrH = 맨 위 메뉴줄 높이 (app.js 가 넣어요) */
+@media (min-width: 1101px) {
+  main > section { position: sticky; top: calc(var(--hdrH, 64px) + 8px); align-self: start; max-height: calc(100vh - var(--hdrH, 64px) - 16px); overflow-y: auto; scrollbar-width: thin; }
+}
 .chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .chip { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 12px; }
 .chip .k { font-size: 12px; color: var(--muted); }
@@ -334,6 +339,6 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 <footer>개인용 비공식 도구예요. 화면을 이 브라우저 안에서만 분석하고, 게임에 입력이나 클릭은 하지 않아요. 거탐은 알림이 오면 직접 풀어야 해요.</footer>
 
 <script src="js/glyph-ocr.js"></script>
-<script src="js/app.js?v=20261208185122"></script>
+<script src="js/app.js?v=20261208193720"></script>
 </body>
 </html>

@@ -919,6 +919,19 @@
         const R = data[j], G = data[j + 1], B = data[j + 2];
         if (R > 125 && B > 130 && Math.min(R, B) > G + 27 && Math.abs(R - B) < 95) mask[i] = 1;
       }
+    } else if (rule.match === 'stream') {
+      // PC(디스코드 방송) 전용 (사용자 12-08 "룬 알림 옛날엔 잘 잡았는데"): 720p 방송·압축을 거치면 작은 룬 아이콘 색이
+      // 배경과 섞여 어두워져요(합성 시험: 212,109,240 → 가장 진한 점 160,101,188). 정한 색 ±(tol×2) 이거나,
+      // 정한 색이 보라 계열이면 '빨강·파랑이 둘 다 초록보다 25 넘게 크고 어느 정도 밝은' 보라 점도 룬 색으로 봐요.
+      // 단 파랑이 빨강만큼은 돼야 해요: 미니맵의 분홍 동그라미(다른 유저 점, 빨강 > 파랑)를 룬으로 잘못 보던 것 막기 (시험 15장 중 7장 → 고침)
+      const t2 = tol * 2, purple = Math.min(cr, cb) - cg > 60;
+      for (let i = 0, j = 0; i < n; i++, j += 4) {
+        const R = data[j], G = data[j + 1], B = data[j + 2];
+        // 파랑이 빨강보다 8 넘게: 합성 룬 덩어리 평균 150,110,173 (파랑-빨강 23) / 오알림 덩어리 129,97,126·128,93,123 (거의 같음)
+        if ((Math.abs(R - cr) <= t2 && Math.abs(G - cg) <= t2 && Math.abs(B - cb) <= t2 && B >= R + 8)
+          // 연보라만: 초록이 파랑의 0.35배 넘게 (룬 212,109,240 = 0.45 / 진한 보라 바닥 띠 105,31,138 = 0.22, 시험에서 오알림)
+          || (purple && R > 90 && B > 110 && B >= R + 8 && G >= B * 0.35 && Math.min(R, B) > G + 25 && Math.abs(R - B) < 95)) mask[i] = 1;
+      }
     } else {
       for (let i = 0, j = 0; i < n; i++, j += 4) {
         if (Math.abs(data[j] - cr) <= tol && Math.abs(data[j + 1] - cg) <= tol && Math.abs(data[j + 2] - cb) <= tol) mask[i] = 1;
@@ -1249,13 +1262,31 @@
     log(`미니맵 자리를 맞췄어요 (흰 테두리 찾음): ${f.w}×${f.h} (${f.x}, ${f.y})`, 'ok');
   }
 
+  // 미니맵을 게임 원래 크기(1920×1080 기준)로 줄여서 읽어요 (사용자 12-08 PC: 미니맵에 룬이 보이는데 '없음').
+  // 룬 찾기 기준(색 덩어리 크기 4~120칸, 아이콘 모양 비교, 룬 모델 24칸)은 노트북 원본 화면 크기에 맞춰져 있는데,
+  // PC 는 디스코드 방송을 4K 탭에 크게 띄워(방송 부분 3072×1728 = 1.6배) 아이콘이 커져서 기준을 벗어났어요.
+  // 1.15배보다 크면 원래 크기로 줄이고, 그보다 작거나 같으면 그대로 읽어요 (노트북은 지금과 똑같아요)
+  const mmNatC = document.createElement('canvas');
+  // 방송 화면인지: 원래보다 1.15배 넘게 크거나(4K 탭에 크게 띄운 방송), 디스코드 탭 안의 방송 자리를 잘라 보는 중이면(작게 띄운 방송)
+  const mmStream = () => src.h / 1080 > 1.15 || !!(cropWanted() && (crop.rect || crop.full));
+  function mmNative(r) {
+    const k = src.h / 1080;
+    if (!(k > 1.15)) return fctx.getImageData(r.x, r.y, r.w, r.h);
+    const w = Math.max(8, Math.round(r.w / k)), h = Math.max(8, Math.round(r.h / k));
+    if (mmNatC.width !== w || mmNatC.height !== h) { mmNatC.width = w; mmNatC.height = h; }
+    const x = mmNatC.getContext('2d', { willReadFrequently: true });
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(fc, r.x, r.y, r.w, r.h, 0, 0, w, h);
+    return x.getImageData(0, 0, w, h);
+  }
+
   function scanMinimap() {
     autoMinimap();
     const r = getRoi(S.minimap, '미니맵 영역');
     mm.roi = r;
     if (!r) return;
     let img;
-    try { img = fctx.getImageData(r.x, r.y, r.w, r.h); } catch (e) { return; }
+    try { img = mmNative(r); } catch (e) { return; }
     mm.last = img;
     mm.gray = grayOf(img);
     mm.hash = dHash(mm.gray, img.width, img.height);
@@ -1272,7 +1303,10 @@
     // 룬
     const rr = S.rules.rune, rs = mm.rune;
     if (rr.enabled) {
-      rs.cands = findBlobs(img, rr);
+      // PC 방송 화면(원래보다 1.15배 넘게 큰 화면 = 디스코드 방송을 크게 띄운 것)은 방송용 색 기준으로 (findBlobs 'stream')
+      // 방송은 아이콘이 번져서 덩어리가 커져요 → 15칸보다 작은 점(방송 잡티)은 빼요 (합성 룬 64칸, 오알림 5·9칸)
+      const rx = mmStream() && rr.match === 'color' ? { ...rr, match: 'stream', minArea: Math.max(rr.minArea || 0, 15) } : rr;
+      rs.cands = findBlobs(img, rx);
       const pre = rs.cands.filter((b) => !isIgnored(b)
         && (!rr.shape || (b.shape = diamondScore(img, b, rr)) >= 0.7)
         && (b.ncc = verifyIcon(b)) >= (runeIcon ? rr.verify : 0));
@@ -3982,6 +4016,13 @@ body.rune #fr{animation-name:fr}
       }
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
     } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
+  }
+  // 왼쪽 화면 고정 (사용자 12-08): 맨 위 메뉴줄 높이만큼 아래에 붙어요. 메뉴줄이 두 줄이 되면 다시 재요
+  {
+    const hd = document.querySelector('header');
+    const setH = () => document.documentElement.style.setProperty('--hdrH', (hd ? hd.offsetHeight : 64) + 'px');
+    setH();
+    if (hd && window.ResizeObserver) new ResizeObserver(setH).observe(hd);
   }
   boot();
 
