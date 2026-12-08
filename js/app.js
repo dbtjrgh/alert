@@ -2275,6 +2275,8 @@
     janus: { name: '솔 야누스', sound: 'bell', speak: '솔 야누스가 곧 꺼져요', prio: 2, every: 2500 },
     timer: { name: '타이머', sound: 'soft', speak: null, prio: 1, every: 0 },
     system: { name: '끊김·멈춤', sound: 'beep3', speak: null, prio: 2, every: 2500 },
+    // PC 감시 멈춤 (사용자 12-08): 약하게 한 번만. 거탐·룬 알림 중이면 그걸 덮지 않아요(우선순위 낮음)
+    watch: { name: '감시 멈춤', sound: 'soft', speak: '게임 화면이 안 보여요', prio: 1, every: 0 },
   };
   let cur = null;
   const lastFired = new Map();
@@ -2921,12 +2923,18 @@ body.rune #fr{animation-name:fr}
       // 화면을 1분 넘게 봤는데 미니맵 안에 내 캐릭터(노란 점)가 한 번도 안 보이면 자리가 어긋난 걸로 봐요
       const since = Math.max(ready.shareSince || 0, mm.roiSetAt || 0);
       const lost = live && roi && since && Date.now() - since > 60000 && Date.now() - (mm.selfSeenAt || 0) > 60000 && (!cropWanted() || crop.rect || crop.full);
+      // 이번 공유에서 내 캐릭터를 본 적이 있는데 1분 넘게 안 보여요 = 게임 화면을 못 보는 중 (방송 자리를 다시 찾는 중이어도).
+      // (예전 판은 방송 자리를 잡은 뒤에만 이 판단을 했어요. 방송이 끊겨 자리를 다시 찾는 동안에도 알 수 있게. 노트북은 전과 같아요)
+      const gone = live && roi && since && mm.selfSeenAt && mm.selfSeenAt >= since && Date.now() - mm.selfSeenAt > 60000;
+      // PC 는 '게임 화면이 안 보여요' 가 '화면 크기 다름·방송 자리 이상' 안내보다 먼저예요. 12-08 시험: 방송 자리가 빈 채로 끊기면
+      // 탭 크기가 달라서 '화면 크기가 달라요' 가 먼저 걸려 감시 멈춤 알림이 안 갔어요 (노트북 순서는 전과 같아요)
+      const pcGone = IS_PC && gone;
       if (!roi) it.push(['warn', '미니맵 위치가 필요해요', '미니맵 지정', () => setMode('roi-mini')]);
-      else if (live && src.w && ref && !crop.rect && (Math.abs(src.w - ref.w) > ref.w * 0.02 || Math.abs(src.h - ref.h) > ref.h * 0.02)) it.push(['warn', `화면 크기(${src.w}×${src.h})가 달라요 — 미니맵 다시 지정`, '미니맵 지정', () => setMode('roi-mini')]);
-      else if (odd) it.push(['warn', '방송 자리가 이상해요 — 미니맵이 어긋날 수 있어요', '미니맵 지정', () => setMode('roi-mini')]);
+      else if (!pcGone && live && src.w && ref && !crop.rect && (Math.abs(src.w - ref.w) > ref.w * 0.02 || Math.abs(src.h - ref.h) > ref.h * 0.02)) it.push(['warn', `화면 크기(${src.w}×${src.h})가 달라요 — 미니맵 다시 지정`, '미니맵 지정', () => setMode('roi-mini')]);
+      else if (!pcGone && odd) it.push(['warn', '방송 자리가 이상해요 — 미니맵이 어긋날 수 있어요', '미니맵 지정', () => setMode('roi-mini')]);
       // 이번 공유에서 노란 점을 본 적이 있는데 1분 넘게 안 보이면: 미니맵 자리가 아니라 게임이 가려졌거나 꺼진 거예요
       // (사용자 12-07: "노트북에서 확인하면서 메이플 할 거면 창이 뒤로 가 있어도…" → 전체 화면 공유는 보이는 것만 봐서, 가려지면 바로 알려 줘요)
-      else if (lost && mm.selfSeenAt >= since) { ready.gameHidden = true; it.push(['warn', '게임 화면이 안 보여요 — 메이플이 가려졌거나 꺼졌어요. 메이플을 맨 앞에 두세요']); if (!ready.pipWarn) ready.pipWarn = '게임 화면이 안 보여요 — 메이플을 맨 앞에 두세요 (가려지면 거탐을 못 봐요)'; }
+      else if (gone) { ready.gameHidden = true; it.push(['warn', IS_PC ? '게임 화면이 안 보여요 — 노트북 방송이 끊겼거나 메이플이 가려졌어요 (지금은 거탐을 못 봐요)' : '게임 화면이 안 보여요 — 메이플이 가려졌거나 꺼졌어요. 메이플을 맨 앞에 두세요']); if (!ready.pipWarn) ready.pipWarn = '게임 화면이 안 보여요 — 메이플을 맨 앞에 두세요 (가려지면 거탐을 못 봐요)'; }
       else if (lost) { ready.mmLost = true; it.push(['warn', '미니맵에서 내 캐릭터(노란 점)가 안 보여요 — 미니맵 다시 지정', '미니맵 지정', () => setMode('roi-mini')]); if (!ready.pipWarn) ready.pipWarn = '미니맵을 못 찾겠어요 — 알리미 창에서 [미니맵 지정]'; }
       // 12-08 PC 시험: 방송 자리를 잘못 잡아 미니맵 네모가 엉뚱한 곳인데도 '맞춤'으로 떴어요 → 이번에 내 캐릭터를 실제로 봤을 때만 '맞음'
       else if (live && !(mm.selfSeenAt && mm.selfSeenAt >= since)) it.push(['warn', '미니맵 확인 중… — 게임 화면 미니맵에서 내 캐릭터(노란 점)를 찾고 있어요']);
@@ -2948,6 +2956,20 @@ body.rune #fr{animation-name:fr}
     const box = $('ready'), list = $('readyList');
     if (!box || !list) return;
     const it = readyItems();
+    // PC: 게임 화면을 1분 넘게 못 보면(노트북 방송 끊김·메이플 가려짐·꺼짐) 한 번 알려요 (사용자 12-08 "만들어 줘").
+    // 약한 소리 한 번 + 짧은 음성 + 윈도우 알림 + 알림 줄(2초). 휴대폰은 '끊김·멈춤' 설정대로. 큰 알림 창·테두리는 거탐·룬 때만.
+    // 다시 보이면(또는 공유를 새로 시작하면) 다음에 또 멈출 때 다시 한 번 알려요
+    if (IS_PC) {
+      if (ready.gameHidden && !ready.watchFired) {
+        ready.watchFired = true;
+        const msg = '게임 화면이 1분 넘게 안 보여요 — 노트북 방송이 끊겼거나 메이플이 가려졌어요';
+        fireAlert('watch', 'watch-lost', msg, { force: true, noShot: true, noPhone: true });
+        sendPhone('system', msg, null);
+      } else if (!ready.gameHidden && ready.watchFired) {
+        ready.watchFired = false;
+        if (src.mode === 'share' && Date.now() - (mm.selfSeenAt || 0) < 5000) log('게임 화면이 다시 보여요 — 감시를 이어 가요', 'ok');
+      }
+    }
     // 미니맵을 못 찾으면 크게 한 번 물어봐요 (괜찮아요를 누르면 이번에 연 동안은 다시 안 물어요)
     const mp = $('mmPrompt');
     if (mp) {
