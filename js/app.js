@@ -1478,7 +1478,7 @@
     } catch (e) { /* 이름 없어도 돌아가요 */ }
     st.textContent = '불러오는 중…';
     let w;
-    try { w = new Worker('js/yolo-worker.js'); } catch (e) { st.textContent = `오류: ${e && e.message}`; return; }
+    try { w = new Worker(YOLO_WORKER); } catch (e) { st.textContent = `오류: ${e && e.message}`; return; }
     yolo2.worker = w;
     w.onmessage = (e) => {
       const m = e.data;
@@ -1496,6 +1496,8 @@
   }
   const lc = document.createElement('canvas');
   const lctx = lc.getContext('2d', { willReadFrequently: true });
+  // 워커를 고치면 ?v= 를 올려요 (깃허브 페이지는 js 를 10분 동안 예전 것으로 줄 수 있어요). v2 = 여러 장(조각) 한 번에 돌리기
+  const YOLO_WORKER = 'js/yolo-worker.js?v=2';
 
   async function initYolo() {
     if (yolo.worker) { yolo.worker.terminate(); yolo.worker = null; }
@@ -1527,7 +1529,7 @@
       return;
     }
     let w;
-    try { w = new Worker('js/yolo-worker.js'); } catch (e) {
+    try { w = new Worker(YOLO_WORKER); } catch (e) {
       yolo.error = String(e && e.message);
       $('modelState').textContent = `오류: ${yolo.error}`;
       return;
@@ -1583,26 +1585,46 @@
     }
   }
 
+  // 조각 보기 (사용자 12-08 "보강해 줘"): PC 는 노트북 방송(720p)을 받아서, 화면 전체를 긴 변 800 으로 줄이면
+  // 머리 위 클릭형 거탐 원이 작고 흐려 놓쳤어요(click5 PC 조건 0.06, 원본 0.64). 전체 보기는 그대로 하고,
+  // 화면을 가로로 겹치게 나눈 조각도 하나씩 더 크게 봐요. 겹침이 커서 거탐 창은 늘 어느 한 조각 안에 통째로 들어가요.
+  const LIE_TILES = { n: 2, ov: 0.5 };
+  function lieTilesOn(r) {
+    return IS_PC && Math.max(r.w, r.h) >= S.lie.size * 1.6;
+  }
+  function lieViews(r) {
+    const v = [r];
+    if (!lieTilesOn(r)) return v;
+    const n = LIE_TILES.n, ov = LIE_TILES.ov, tw = r.w / (n - (n - 1) * ov);
+    for (let i = 0; i < n; i++) {
+      const x0 = Math.round(r.x + i * tw * (1 - ov));
+      v.push({ x: x0, y: r.y, w: Math.min(Math.round(tw), r.x + r.w - x0), h: r.h });
+    }
+    return v;
+  }
   function runLie() {
     const r = getRoi(S.lie, '거탐 감시 영역') || { x: 0, y: 0, w: src.w, h: src.h };
-    const scale = Math.min(1, S.lie.size / Math.max(r.w, r.h));
-    const dw = Math.max(1, Math.round(r.w * scale)), dh = Math.max(1, Math.round(r.h * scale));
-    const W = Math.ceil(dw / 32) * 32, H = Math.ceil(dh / 32) * 32;
-    if (lc.width !== W || lc.height !== H) { lc.width = W; lc.height = H; }
-    lctx.fillStyle = 'rgb(114,114,114)';
-    lctx.fillRect(0, 0, W, H);
-    lctx.drawImage(fc, r.x, r.y, r.w, r.h, 0, 0, dw, dh);
-    const data = lctx.getImageData(0, 0, W, H).data.buffer;
+    const views = lieViews(r).map((vr) => {
+      const scale = Math.min(1, S.lie.size / Math.max(vr.w, vr.h));
+      const dw = Math.max(1, Math.round(vr.w * scale)), dh = Math.max(1, Math.round(vr.h * scale));
+      const W = Math.ceil(dw / 32) * 32, H = Math.ceil(dh / 32) * 32;
+      if (lc.width !== W || lc.height !== H) { lc.width = W; lc.height = H; }
+      lctx.fillStyle = 'rgb(114,114,114)';
+      lctx.fillRect(0, 0, W, H);
+      lctx.drawImage(fc, vr.x, vr.y, vr.w, vr.h, 0, 0, dw, dh);
+      return { r: vr, scale, W, H, data: lctx.getImageData(0, 0, W, H).data.buffer };
+    });
+    const v0 = views[0];
     const both = S.lie.extra && yolo2.ready;
     yolo.busy = true;
     yolo.busyAt = Date.now();
     yolo.seq++;
-    yolo.pending = { seq: yolo.seq, r, scale, W, H, at: Date.now(), need: both ? 2 : 1, res: [] };
+    yolo.pending = { seq: yolo.seq, r: v0.r, scale: v0.scale, W: v0.W, H: v0.H, views: views.map(({ r: vr, scale, W, H }) => ({ r: vr, scale, W, H })), at: Date.now(), need: both ? 2 : 1, res: [] };
     if (both) {
-      const copy = data.slice(0);
-      yolo2.worker.postMessage({ type: 'run', seq: yolo.seq, w: W, h: H, data: copy, thr: 0.15 }, [copy]);
+      const copy = v0.data.slice(0);
+      yolo2.worker.postMessage({ type: 'run', seq: yolo.seq, w: v0.W, h: v0.H, data: copy, thr: 0.15 }, [copy]);
     }
-    yolo.worker.postMessage({ type: 'run', seq: yolo.seq, w: W, h: H, data, thr: 0.15 }, [data]);
+    yolo.worker.postMessage({ type: 'run', seq: yolo.seq, views: views.map((v) => ({ w: v.W, h: v.H, data: v.data })), thr: 0.15 }, views.map((v) => v.data));
   }
 
   const LIE_TALL = 1.25; // 상자 세로가 가로의 이 배수를 넘으면 거탐 창이 아니라고 봐요
@@ -1682,15 +1704,26 @@
     p.res.forEach((x, i) => {
       if (!x || x.err) return;
       best = Math.max(best, x.best); ms = Math.max(ms, x.ms);
-      for (const d of x.dets) {
-        dets.push({
-          x: p.r.x + (d.cx - d.w / 2) / p.scale,
-          y: p.r.y + (d.cy - d.h / 2) / p.scale,
-          w: d.w / p.scale, h: d.h / p.scale, score: d.score, cls: d.cls,
-          m: i ? 'new' : (yolo.combined && d.cls >= yolo.baseClasses ? 'new' : 'base'),
-        });
-      }
+      // 주 모델은 전체 보기 + 조각들(parts), 새 유형 따로 모델(i=1)은 전체 보기만
+      const parts = i === 0 && x.parts && x.parts.length ? x.parts : [{ dets: x.dets }];
+      parts.forEach((pt, k) => {
+        const vw = (p.views && p.views[i === 0 ? k : 0]) || p;
+        for (const d of pt.dets) {
+          dets.push({
+            x: vw.r.x + (d.cx - d.w / 2) / vw.scale,
+            y: vw.r.y + (d.cy - d.h / 2) / vw.scale,
+            w: d.w / vw.scale, h: d.h / vw.scale, score: d.score, cls: d.cls,
+            m: i ? 'new' : (yolo.combined && d.cls >= yolo.baseClasses ? 'new' : 'base'),
+          });
+        }
+      });
     });
+    // 전체 보기와 조각에서 같은 걸 잡았으면 점수 높은 하나만 남겨요
+    if (p.views && p.views.length > 1 && dets.length > 1) {
+      dets.sort((a, b) => b.score - a.score);
+      for (let i = dets.length - 1; i > 0; i--) if (dets.slice(0, i).some((k) => k.m === dets[i].m && nIou(k, dets[i]) >= 0.5)) dets.splice(i, 1);
+    }
+    const nView = p.views ? p.views.length - 1 : 0;
     // 거탐 창 모양이 아닌 상자는 빼요 (lieShapeBad: 세로로 긴 창 = 가방·몬스터 컬렉션, 납작한 것 = 하늘·채팅창,
     // 화면 가장자리에 붙은 것). 실제 거탐 창 상자는 세로/가로 0.73~1.08 이고 늘 화면 안쪽이었어요.
     const rawDets = dets.map((d) => ({ ...d }));
@@ -1746,7 +1779,7 @@
     }
     yolo.last = { best, ms, dets, skipped, tall, self, doc, panel, at: Date.now() };
     yolo.raw = rawDets; // 시험용: 거르기 전 상자 (window.__maLie 로 읽음)
-    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}${self ? ` · 알리미 창 안 ${self}곳 뺌` : ''}${panel ? ` · 가방·스킬 같은 창 ${panel}곳 뺌` : ''}${doc ? ` · 흰 글자 화면 ${doc}곳 뺌` : ''}`;
+    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${nView ? ` + 조각 ${nView}개` : ''}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}${self ? ` · 알리미 창 안 ${self}곳 뺌` : ''}${panel ? ` · 가방·스킬 같은 창 ${panel}곳 뺌` : ''}${doc ? ` · 흰 글자 화면 ${doc}곳 뺌` : ''}`;
     if (src.mode === 'none') return;
 
     const thr = S.lie.threshold;

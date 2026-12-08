@@ -47,45 +47,55 @@ self.onmessage = async (e) => {
 
   if (m.type === 'run') {
     if (!session) {
-      self.postMessage({ type: 'result', seq: m.seq, dets: [], best: 0, ms: 0, err: 'not-ready' });
+      self.postMessage({ type: 'result', seq: m.seq, dets: [], parts: [], best: 0, ms: 0, err: 'not-ready' });
       return;
     }
+    // 한 번에 여러 장(views: 전체 화면 + 조각들)을 차례로 돌려요. 예전처럼 한 장(w,h,data)만 와도 돼요
+    const views = m.views || [{ w: m.w, h: m.h, data: m.data }];
     try {
-      const { w, h, thr } = m;
-      const px = new Uint8ClampedArray(m.data);
-      const n = w * h;
-      const f = new Float32Array(3 * n);
-      for (let i = 0, j = 0; i < n; i++, j += 4) {
-        f[i] = px[j] / 255;
-        f[n + i] = px[j + 1] / 255;
-        f[2 * n + i] = px[j + 2] / 255;
-      }
       const t0 = performance.now();
-      const out = await session.run({ [inputName]: new ort.Tensor('float32', f, [1, 3, h, w]) });
-      const o = out[outputName];
-      const C = o.dims[1];
-      const A = o.dims[2];
-      const d = o.data;
-      const cands = [];
-      let best = 0;
-      for (let a = 0; a < A; a++) {
-        let ms = 0, mc = -1;
-        for (let c = 4; c < C; c++) {
-          const v = d[c * A + a];
-          if (v > ms) { ms = v; mc = c - 4; }
-        }
-        if (ms > best) best = ms;
-        if (ms >= thr) cands.push({ cx: d[a], cy: d[A + a], w: d[2 * A + a], h: d[3 * A + a], score: ms, cls: mc });
-      }
-      cands.sort((p, q) => q.score - p.score);
-      const kept = [];
-      for (const c of cands) {
-        if (kept.length >= 5) break;
-        if (kept.every((k) => iou(k, c) < 0.5)) kept.push(c);
-      }
-      self.postMessage({ type: 'result', seq: m.seq, dets: kept, best, ms: Math.round(performance.now() - t0) });
+      const parts = [];
+      for (const v of views) parts.push(await runView(v.w, v.h, v.data, m.thr));
+      self.postMessage({
+        type: 'result', seq: m.seq, parts, dets: parts[0].dets,
+        best: parts.reduce((a, p) => Math.max(a, p.best), 0), ms: Math.round(performance.now() - t0),
+      });
     } catch (err) {
-      self.postMessage({ type: 'result', seq: m.seq, dets: [], best: 0, ms: 0, err: String((err && err.message) || err) });
+      self.postMessage({ type: 'result', seq: m.seq, dets: [], parts: [], best: 0, ms: 0, err: String((err && err.message) || err) });
     }
   }
 };
+
+async function runView(w, h, data, thr) {
+  const px = new Uint8ClampedArray(data);
+  const n = w * h;
+  const f = new Float32Array(3 * n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) {
+    f[i] = px[j] / 255;
+    f[n + i] = px[j + 1] / 255;
+    f[2 * n + i] = px[j + 2] / 255;
+  }
+  const out = await session.run({ [inputName]: new ort.Tensor('float32', f, [1, 3, h, w]) });
+  const o = out[outputName];
+  const C = o.dims[1];
+  const A = o.dims[2];
+  const d = o.data;
+  const cands = [];
+  let best = 0;
+  for (let a = 0; a < A; a++) {
+    let ms = 0, mc = -1;
+    for (let c = 4; c < C; c++) {
+      const v = d[c * A + a];
+      if (v > ms) { ms = v; mc = c - 4; }
+    }
+    if (ms > best) best = ms;
+    if (ms >= thr) cands.push({ cx: d[a], cy: d[A + a], w: d[2 * A + a], h: d[3 * A + a], score: ms, cls: mc });
+  }
+  cands.sort((p, q) => q.score - p.score);
+  const kept = [];
+  for (const c of cands) {
+    if (kept.length >= 5) break;
+    if (kept.every((k) => iou(k, c) < 0.5)) kept.push(c);
+  }
+  return { dets: kept, best };
+}
