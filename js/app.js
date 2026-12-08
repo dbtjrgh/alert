@@ -398,6 +398,9 @@
   // 바탕화면 바로가기(…?autostart=1, 크롬 옵션: 전체 화면 자동 선택·소리 자동 허용)로 열면 클릭 없이 공유를 시작하고,
   // 공유가 끊기면(탭 연결로 화면 구성이 바뀔 때 등) 5초 뒤 다시 이어요. 직접 '공유 중지'를 누르면 다시 잇지 않아요.
   const AUTOSTART = /[?&]autostart=1(&|$)/.test(location.search);
+  // PC(책상) 바로가기 = preset=pc. PC 는 알림 막대를 저절로 열지 않아요 (사용자 12-08: "pc는 알림 막대 안해도 되지않나")
+  // → 소리 + 서브 모니터 큰 알림 창 + 서브 모니터 테두리(pc_border, 늘 맨 위)로 알려요. 필요하면 [알림 막대] 버튼으로 직접 열 수 있어요
+  const IS_PC = /[?&]preset=pc(&|$)/.test(location.search);
   let userStopped = false;
   async function startShare() {
     ensureAudio();
@@ -2895,7 +2898,8 @@ body.rune #fr{animation-name:fr}
       else if (live && !(mm.selfSeenAt && mm.selfSeenAt >= since)) it.push(['warn', '미니맵 확인 중… — 게임 화면 미니맵에서 내 캐릭터(노란 점)를 찾고 있어요']);
       else it.push(['ok', live ? '미니맵 맞음 (내 캐릭터 보임)' : '미니맵 지정됨']);
     }
-    it.push(pipWin ? (pipBig() ? ['warn', '알림 막대가 크게 떠 있어요 — 막대를 한 번 누르면 얇아져요'] : ['ok', '알림 막대 열림']) :['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
+    if (pipWin) it.push(pipBig() ? ['warn', '알림 막대가 크게 떠 있어요 — 막대를 한 번 누르면 얇아져요'] : ['ok', '알림 막대 열림']);
+    else if (!IS_PC) it.push(['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
     // 서브 모니터 큰 알림 창 (PC 기본으로 켜짐, 사용자 12-08 "기본적으로 다 해놔"): 크롬 권한은 사람이 한 번 눌러야만 줄 수 있어요
     if (S.alerts.popup && S.alerts.popup.enabled && winPerm.state && winPerm.state !== 'unsupported') {
       if (winPerm.state === 'granted') it.push(['ok', '큰 알림 창: 서브 모니터']);
@@ -3968,10 +3972,14 @@ body.rune #fr{animation-name:fr}
       // 알리미 창을 처음 클릭하면 알림 막대(항상 맨 위, 알림 때 번쩍)를 열어요. 크롬이 이 창은 클릭 없이 못 열게 해서 하루 한 번 클릭.
       // 누워서 노트북: 메이플 위에 떠요. 책상 메인 컴: 큰 알림 창은 '지금 쓰고 있는 창' 뒤에 깔릴 수 있어서(윈도우 규칙, 시험함)
       // 항상 맨 위인 이 창을 서브 모니터 구석에 같이 두면 어떤 창을 쓰고 있어도 보여요.
-      log('알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위). 크게 뜨면 그 창을 한 번 더 누르면 얇은 막대로 줄어요 → 화면 위·아래 가장자리로 끌어다 두세요');
-      // 첫 클릭은 알림 막대만 열어요. 같은 클릭으로 '창 관리' 권한까지 물었더니 막대가 클릭을 먼저 써 버려서 권한 창이 안 떴어요
-      // (12-08 PC: "창 관리 권한이 없어서 화면 목록을 못 읽었어요"). 권한은 준비 상태 줄의 [허용하기] 버튼으로 따로 물어요
-      document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
+      // 12-08 PC 는 막대 대신 서브 모니터 테두리(늘 맨 위)가 그 역할을 해요 → PC 는 막대를 저절로 안 열어요 (IS_PC)
+      if (IS_PC) log('PC: 알림은 소리 + 서브 모니터 큰 알림 창 + 서브 모니터 테두리로 와요 (알림 막대는 안 열어요. 필요하면 [알림 막대] 버튼)');
+      else {
+        log('알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위). 크게 뜨면 그 창을 한 번 더 누르면 얇은 막대로 줄어요 → 화면 위·아래 가장자리로 끌어다 두세요');
+        // 첫 클릭은 알림 막대만 열어요. 같은 클릭으로 '창 관리' 권한까지 물었더니 막대가 클릭을 먼저 써 버려서 권한 창이 안 떴어요
+        // (12-08 PC: "창 관리 권한이 없어서 화면 목록을 못 읽었어요"). 권한은 준비 상태 줄의 [허용하기] 버튼으로 따로 물어요
+        document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });
+      }
       setTimeout(() => { if (src.mode === 'none') startShare(); }, 1500);
     } else log('알리미를 열었어요. 화면 공유를 시작하세요.');
   }
