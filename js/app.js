@@ -1307,9 +1307,13 @@
       // 방송은 아이콘이 번져서 덩어리가 커져요 → 15칸보다 작은 점(방송 잡티)은 빼요 (합성 룬 64칸, 오알림 5·9칸)
       const rx = mmStream() && rr.match === 'color' ? { ...rr, match: 'stream', minArea: Math.max(rr.minArea || 0, 15) } : rr;
       rs.cands = findBlobs(img, rx);
+      // 방송 화면에서는 배운 룬 아이콘 그림(PC 기본 설정에 든 11×10 = 노트북 원본에서 배운 것)과 맞춰 보지 않아요.
+      // 사용자 12-08 실기: 미니맵에 룬 후보는 잡히는데 '통과 0' — 방송은 번지고 흐려서 그림과 안 맞았어요.
+      // (26차 시험은 그림 없이 해서 이걸 놓쳤어요. 방송 색 기준·15칸·오알림 0장 시험은 그림 없이 한 것이라 그 조건과 같아져요)
+      const useIcon = runeIcon && rx.match !== 'stream';
       const pre = rs.cands.filter((b) => !isIgnored(b)
         && (!rr.shape || (b.shape = diamondScore(img, b, rr)) >= 0.7)
-        && (b.ncc = verifyIcon(b)) >= (runeIcon ? rr.verify : 0));
+        && (b.ncc = verifyIcon(b)) >= (useIcon ? rr.verify : 0));
       const ctx = { img, hash: mm.hash, roi: { x: r.x, y: r.y, w: r.w, h: r.h } };
       if (rr.cnn && runeCnn.ready && pre.length) {
         // 우리 모델로 한 번 더 확인 (워커가 바쁘면 이번 검사는 건너뛰어요)
@@ -4051,5 +4055,5 @@ body.rune #fr{animation-name:fr}
   boot();
 
   // 헤드리스 테스트용으로만 상태를 살짝 보여 줘요.
-  window.__ma = { get state() { return { src: { mode: src.mode, w: src.w, h: src.h }, yolo: { ready: yolo.ready, error: yolo.error, last: yolo.last, active: yolo.active, extraReady: yolo2.ready }, alert: cur && { kind: cur.kind, msg: cur.msg }, janus: { text: jn.text, sec: jn.sec, endAt: jn.endAt, alerted: jn.alerted }, exp: { pct: xp.pct, text: xp.text, n: xp.series.length, level: xp.level }, runeCnn: { ready: runeCnn.ready }, rune: { active: mm.rune.active, passed: mm.rune.passed.length, cands: mm.rune.cands.length } }; }, expStats: () => expStats(Date.now()), glyphs: () => glyphs };
+  window.__ma = { get state() { return { src: { mode: src.mode, w: src.w, h: src.h }, yolo: { ready: yolo.ready, error: yolo.error, last: yolo.last, active: yolo.active, extraReady: yolo2.ready }, alert: cur && { kind: cur.kind, msg: cur.msg }, janus: { text: jn.text, sec: jn.sec, endAt: jn.endAt, alerted: jn.alerted }, exp: { pct: xp.pct, text: xp.text, n: xp.series.length, level: xp.level }, runeCnn: { ready: runeCnn.ready }, rune: { active: mm.rune.active, passed: mm.rune.passed.length, cands: mm.rune.cands.length, ncc: mm.rune.cands.map((b) => (b.ncc == null ? null : Math.round(b.ncc * 100) / 100)), icon: !!runeIcon } }; }, expStats: () => expStats(Date.now()), glyphs: () => glyphs };
 })();
