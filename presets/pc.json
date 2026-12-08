@@ -76,7 +76,7 @@
                                  "everySec":  5
                              },
                      "alerts":  {
-                                    "volume":  0.7,
+                                    "volume":  1,  "loud":  true,
                                     "tts":  false,
                                     "notify":  true,
                                     "loopSec":  3,

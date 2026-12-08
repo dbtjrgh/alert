@@ -54,14 +54,16 @@
     minimap: { roi: null, ref: null, auto: true }, // auto: 미니맵 흰 테두리를 찾아 영역을 저절로 맞춤 (12-08)
     rules: {
       // repeatSec: 알림이 울린 룬을 안 먹으면 다시 알림(0=끔), arriveSec: 맵 이동 직후 이 시간 안에 보이는 룬(이미 있던 룬)은 안 울림(0=끔)
-      rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20 },
+      // curse: 화면 위쪽 가운데 '룬 저주' 보라 상자가 뜨면 바로 알림 (12-09)
+      rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20, curse: true },
       user: { enabled: false, color: [255, 0, 0], tol: 40, minArea: 2, maxArea: 60, confirm: 2, clear: 12 },
     },
     lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true },
     janus: { enabled: false, roi: null, ref: null, lead: 10 },
     exp: { enabled: false, mode: 'bar', roi: null, ref: null, everySec: 5 },
     alerts: {
-      volume: 0.7, tts: false, notify: true, loopSec: 3, repeat: 3, cooldownSec: 30, discord: '', tgToken: '', tgChat: '', shot: true,
+      // loud: 효과음을 키운 뒤 압축기로 눌러 찢어지지 않게 더 크게 (사용자 12-09 "알림 소리 크게 좀")
+      volume: 1, loud: true, tts: false, notify: true, loopSec: 3, repeat: 3, cooldownSec: 30, discord: '', tgToken: '', tgChat: '', shot: true,
       soundSet: 'mine', flash: true, flashSec: 3, saveShot: true,
       phone: { lie: true, rune: true, user: true, tpl: true, janus: true, timer: false, system: true },
       // 다른 모니터에 큰 알림 창 (책상 = 메인 컴 서브 모니터용, 사용자 12-01). 노트북 하나로 할 땐 꺼 둬요(게임을 가려요)
@@ -559,7 +561,7 @@
   // ───────────────────────── 학습 데이터 (IndexedDB) ─────────────────────────
   const LABELS = {
     minimap: ['rune_detected', 'rune_true', 'rune_false', 'rune_missed', 'auto_rune', 'auto_none'],
-    frame: ['lie_detected', 'lie_true', 'lie_false', 'lie_missed', 'lie_uncertain', 'odd_screen', 'lie_missed_pre', 'map_after'],
+    frame: ['lie_detected', 'lie_true', 'lie_false', 'lie_missed', 'lie_uncertain', 'odd_screen', 'lie_missed_pre', 'map_after', 'rune_curse'],
   };
   const DB = (() => {
     let dbp = null;
@@ -1117,6 +1119,142 @@
     if (rs.active && rs.miss >= rr.clear) { rs.active = false; rs.quiet = false; log('룬이 사라졌어요'); }
     const probs = passed.length && passed[0].prob != null ? ` · 모델 ${Math.max(...passed.map((b) => b.prob)).toFixed(2)}` : '';
     $('runeStat').textContent = `후보 ${rs.cands.length} · 통과 ${passed.length}${probs}`;
+  }
+
+  // ── 룬 저주 문구 (사용자 12-09: "룬 저주 뜨는거 ... 그거 뜰땐 무조건 바로 알려주는식으로", 일퀘 쿨타임은 똑같이) ──
+  // 룬을 늦게 풀면 화면 위쪽 가운데에 보라 테두리 상자가 떠요:
+  //   "룬을 해방하여 엘리트 보스의 저주를 풀어야 합니다!!" / "저주 N단계 : 경험치 획득, 드롭률 ..% 감소 효과 적용 중"
+  // 실기 사진 1장(PC 방송 12-08 20:29)에서 잰 모양 (1080 높이 기준): 위·아래 보라 가로줄(가로 약 570, 사이 약 64),
+  // 오른쪽 보라 세로줄, 속은 어둡고 글자 2줄, 왼쪽 끝 아이콘의 보라 불꽃이 상자 위로 약 50 솟아 있어요. 자리 y 0.19~0.25, 가운데.
+  // 이 다섯 가지가 다 맞아야 저주로 봐요 (보라 데미지 숫자·보라 미션 창·알리미 보라 버튼은 줄 길이·모양이 달라 걸러져요).
+  // 미니맵 영역이 없어도 돌아요. 맵 이동 직후(룬 'arriveSec')에 뜬 저주는 룬과 똑같이 조용히 둬요.
+  const CURSE = { EVERY: 1000, X0: 0.18, X1: 0.82, Y0: 0.06, Y1: 0.45, MINW: 320, MINH: 46, MAXH: 92, CONFIRM: 2, CLEAR: 5 };
+  const curse = { last: 0, hits: 0, miss: 0, active: false, quiet: false, lastAlert: 0, box: null, why: '' };
+  const curseC = document.createElement('canvas');
+  const isCursePurple = (R, G, B) => B >= 70 && B - G >= 25 && R >= G && B >= R + 10;
+  // 화면 위쪽 가운데 띠를 1080 높이 기준 크기로 맞춰 읽어요 (PC 방송처럼 크면 줄이고, 작으면 키워요)
+  function curseBand(cv, W, H) {
+    const k = H / 1080;
+    const sx = Math.round(W * CURSE.X0), sy = Math.round(H * CURSE.Y0);
+    const sw = Math.round(W * (CURSE.X1 - CURSE.X0)), sh = Math.round(H * (CURSE.Y1 - CURSE.Y0));
+    const w = Math.max(8, Math.round(sw / k)), h = Math.max(8, Math.round(sh / k));
+    if (curseC.width !== w || curseC.height !== h) { curseC.width = w; curseC.height = h; }
+    const x = curseC.getContext('2d', { willReadFrequently: true });
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(cv, sx, sy, sw, sh, 0, 0, w, h);
+    return { img: x.getImageData(0, 0, w, h), sx, sy, k };
+  }
+  function findCurse(img) {
+    const w = img.width, h = img.height, d = img.data, n = w * h;
+    const P = new Uint8Array(n), Dk = new Uint8Array(n), Br = new Uint8Array(n);
+    for (let i = 0, j = 0; i < n; i++, j += 4) {
+      const R = d[j], G = d[j + 1], B = d[j + 2];
+      if (isCursePurple(R, G, B)) P[i] = 1;
+      if (Math.max(R, G, B) < 90) Dk[i] = 1;
+      if (R + G + B >= 330) Br[i] = 1;
+    }
+    // ① 줄마다 가장 긴 보라 가로줄 (4칸까지 끊겨도 이어서 봐요)
+    const rows = new Array(h).fill(null);
+    for (let y = 0; y < h; y++) {
+      let best = null, s = -1, last = -99;
+      for (let x = 0, i = y * w; x < w; x++, i++) {
+        if (!P[i]) continue;
+        if (x - last > 5) s = x;
+        last = x;
+        if (!best || x - s > best.x1 - best.x0) best = { x0: s, x1: x };
+      }
+      if (best && best.x1 - best.x0 + 1 >= CURSE.MINW) rows[y] = best;
+    }
+    // ② 붙어 있는 줄들을 한 가로선으로 묶어요 (가장 긴 줄의 양 끝을 써요). 12줄 넘게 두꺼우면 선이 아니라 보라 덩어리라 빼요
+    const lines = [];
+    for (let y = 0; y < h; y++) {
+      const r = rows[y];
+      if (!r) continue;
+      const L = lines[lines.length - 1];
+      if (L && L.y1 === y - 1 && Math.min(L.x1, r.x1) - Math.max(L.x0, r.x0) > CURSE.MINW * 0.6) {
+        L.y1 = y;
+        if (r.x1 - r.x0 > L.x1 - L.x0) { L.x0 = r.x0; L.x1 = r.x1; }
+      } else lines.push({ y0: y, y1: y, x0: r.x0, x1: r.x1 });
+    }
+    const thin = lines.filter((L) => L.y1 - L.y0 + 1 <= 12);
+    const frac = (M, x0, y0, x1, y1) => {
+      x0 = Math.max(0, Math.round(x0)); y0 = Math.max(0, Math.round(y0)); x1 = Math.min(w - 1, Math.round(x1)); y1 = Math.min(h - 1, Math.round(y1));
+      if (x1 < x0 || y1 < y0) return 0;
+      let c = 0;
+      for (let y = y0; y <= y1; y++) for (let x = x0, i = y * w + x0; x <= x1; x++, i++) c += M[i];
+      return c / ((x1 - x0 + 1) * (y1 - y0 + 1));
+    };
+    let why = thin.length ? '' : '긴 보라 가로줄 없음';
+    for (let a = 0; a < thin.length; a++) {
+      for (let b = a + 1; b < thin.length; b++) {
+        const A = thin[a], B = thin[b];
+        const gap = (B.y0 + B.y1) / 2 - (A.y0 + A.y1) / 2;
+        if (gap < CURSE.MINH || gap > CURSE.MAXH) continue;
+        const ox0 = Math.max(A.x0, B.x0), ox1 = Math.min(A.x1, B.x1), ol = ox1 - ox0 + 1;
+        if (ol < CURSE.MINW || ol < 0.8 * Math.min(A.x1 - A.x0 + 1, B.x1 - B.x0 + 1)) { why = '위·아래 줄 길이가 안 맞음'; continue; }
+        // ③ 오른쪽 끝 보라 세로줄
+        let rb = 0;
+        for (let x = ox1 - 10; x <= ox1 + 10; x++) rb = Math.max(rb, frac(P, x, A.y1 + 2, x, B.y0 - 2));
+        if (rb < 0.6) { why = `오른쪽 세로줄 약함 ${rb.toFixed(2)}`; continue; }
+        // ④ 속: 어둡고 글자 2줄 (왼쪽 아이콘 부분은 빼고 봐요)
+        const ix0 = ox0 + 0.2 * ol, ix1 = ox1 - 0.03 * ol, iy0 = A.y1 + 2, iy1 = B.y0 - 2;
+        const dk = frac(Dk, ix0, iy0, ix1, iy1), br = frac(Br, ix0, iy0, ix1, iy1), pu = frac(P, ix0, iy0, ix1, iy1);
+        if (dk < 0.3 || br < 0.01 || br > 0.4 || pu > 0.5) { why = `속 모양 다름 (어두움 ${dk.toFixed(2)} 밝음 ${br.toFixed(2)} 보라 ${pu.toFixed(2)})`; continue; }
+        const mid = (iy0 + iy1) / 2;
+        let up = 0, dn = 0;
+        for (let y = Math.round(iy0); y <= Math.round(iy1); y++) if (frac(Br, ix0, y, ix1, y) >= 0.02) { if (y < mid) up++; else dn++; }
+        if (up < 3 || dn < 3) { why = `글자 2줄 아님 (${up}/${dn})`; continue; }
+        // ⑤ 왼쪽 끝 위로 솟은 보라 불꽃 (저주 아이콘)
+        const ic = frac(P, ox0 - 40, A.y0 - 45, ox0 + 140, A.y0 - 3);
+        if (ic < 0.08) { why = `왼쪽 위 보라 불꽃 없음 ${ic.toFixed(2)}`; continue; }
+        return { x0: ox0, x1: ox1, y0: A.y0, y1: B.y1, rb, dk, br, ic };
+      }
+    }
+    if (!why && thin.length) why = '위·아래 줄 짝 없음';
+    return { none: true, why };
+  }
+  // 지금 화면(또는 시험용 그림)에서 찾기 → 찾으면 화면 좌표 상자, 못 찾으면 null
+  function detectCurse(cv, W, H) {
+    const band = curseBand(cv, W, H);
+    const r = findCurse(band.img);
+    curse.why = r.none ? r.why : '';
+    if (r.none) return null;
+    return { x: band.sx + r.x0 * band.k, y: band.sy + r.y0 * band.k, w: (r.x1 - r.x0 + 1) * band.k, h: (r.y1 - r.y0 + 1) * band.k, m: r };
+  }
+  window.__maCurse = (el) => { // 시험용: 그림 하나에서 찾기
+    const c = document.createElement('canvas'); c.width = el.naturalWidth || el.width; c.height = el.naturalHeight || el.height;
+    c.getContext('2d').drawImage(el, 0, 0);
+    const b = detectCurse(c, c.width, c.height);
+    return { found: !!b, box: b, why: curse.why };
+  };
+  window.__maTestMapMoved = () => { mm.map.leftAt = Date.now(); return true; }; // 시험용: '방금 맵 이동'으로 두기
+  function checkCurse(now) {
+    const rr = S.rules.rune;
+    let b = null;
+    try { b = detectCurse(fc, src.w, src.h); } catch (e) { return; }
+    if (b) { curse.hits++; curse.miss = 0; curse.box = b; } else { curse.miss++; curse.hits = 0; }
+    const arrive = (Number(rr.arriveSec) || 0) * 1000;
+    if (curse.hits >= CURSE.CONFIRM && !curse.active) {
+      curse.active = true;
+      curse.lastAlert = now;
+      if (arrive > 0 && mm.map.leftAt && now - mm.map.leftAt < arrive) {
+        // 일퀘처럼 맵을 옮긴 직후에 뜬 저주: 룬과 똑같이 조용히 두고, 문구가 사라졌다 다시 뜨면 그때 알려요
+        curse.quiet = true;
+        log('맵에 들어올 때 뜬 룬 저주라 알리지 않았어요');
+      } else {
+        curse.quiet = false;
+        const box = { x: b.x, y: b.y, w: b.w, h: b.h };
+        // 다음에 확인할 수 있게 알림 때 화면을 이 컴퓨터(브라우저 저장소)에만 남겨요 (모으는 곳으로 안 보내요)
+        const sample = () => saveSample('frame', 'rune_curse', frameBlob(), { box, m: b.m, w: src.w, h: src.h });
+        fireAlert('rune', 'rune-curse', '룬 저주가 걸렸어요 — 룬을 풀어 주세요', { force: true, speak: '룬 저주가 걸렸어요', sample, boxes: [box] });
+      }
+    } else if (curse.active && !curse.quiet && b && rr.repeatSec > 0 && now - curse.lastAlert >= Math.max(10, rr.repeatSec) * 1000) {
+      curse.lastAlert = now;
+      fireAlert('rune', 'rune-curse-again', '룬 저주가 아직 걸려 있어요', { force: true, speak: '룬 저주가 아직 걸려 있어요' });
+    }
+    if (curse.active && curse.miss >= CURSE.CLEAR) { curse.active = false; curse.quiet = false; log('룬 저주 문구가 사라졌어요'); }
+    const st = $('curseStat');
+    if (st) st.textContent = b ? `보임${curse.quiet ? ' (맵 이동 직후라 조용히)' : ''}` : curse.active ? '잠깐 안 보임' : '없음';
   }
 
   // ── 우리 룬 모델 (작은 CNN, models/rune_cnn.onnx) ──
@@ -2327,6 +2465,23 @@
       if (actx.state === 'suspended') actx.resume();
     } catch (e) { /* 무시 */ }
   }
+  // 알림 소리 크게 (사용자 12-09 "노트북으로만 할 땐 알림 소리 크게 좀 하고 PC도"): 모든 효과음을 한 곳으로 모아
+  // LOUD.BOOST 배로 키운 뒤 압축기(리미터처럼)로 눌러요. 소리가 찢어지지 않으면서, 줄어들던 끝부분이 커져 전체가 더 크게 들려요.
+  // (윈도우 소리 크기는 이 페이지가 바꿀 수 없어요)
+  const LOUD = { BOOST: 2.5 };
+  function buildOut(ctx) {
+    const g = ctx.createGain(), comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -8; comp.knee.value = 0; comp.ratio.value = 20; comp.attack.value = 0.002; comp.release.value = 0.2;
+    g.gain.value = LOUD.BOOST;
+    g.connect(comp).connect(ctx.destination);
+    return g;
+  }
+  let outChain = null;
+  function outNode() {
+    if (!S.alerts.loud) return actx.destination;
+    if (!outChain) outChain = buildOut(actx);
+    return outChain;
+  }
   function tone(type, freq, t0, dur, vol) {
     const o = actx.createOscillator(), g = actx.createGain();
     o.type = type;
@@ -2335,7 +2490,7 @@
     g.gain.linearRampToValueAtTime(vol, t0 + 0.01);
     g.gain.setValueAtTime(vol, Math.max(t0 + 0.011, t0 + dur - 0.03));
     g.gain.linearRampToValueAtTime(0, t0 + dur);
-    o.connect(g).connect(actx.destination);
+    o.connect(g).connect(outNode());
     o.start(t0);
     o.stop(t0 + dur + 0.02);
   }
@@ -2380,9 +2535,23 @@
     const src = actx.createBufferSource(), g = actx.createGain();
     src.buffer = mineBuffer(name);
     g.gain.value = v;
-    src.connect(g).connect(actx.destination);
+    src.connect(g).connect(outNode());
     src.start(t);
   }
+  // 시험용: 예전 알리미 소리 하나를 소리 없이 그려서 크기(최고·평균)를 재요. loud=크게 키우기 켬
+  window.__maSoundLevel = async (name, loud) => {
+    ensureAudio();
+    const rate = actx.sampleRate, buf = mineBuffer(name);
+    const oc = new OfflineAudioContext(1, buf.length + Math.round(rate * 0.3), rate);
+    const s = oc.createBufferSource(), g = oc.createGain();
+    s.buffer = buf; g.gain.value = Number(S.alerts.volume) || 0;
+    s.connect(g).connect(loud ? buildOut(oc) : oc.destination);
+    s.start(0);
+    const d = (await oc.startRendering()).getChannelData(0);
+    let pk = 0, ss = 0, n = 0;
+    for (let i = 0; i < d.length; i++) { const a = Math.abs(d[i]); if (a > pk) pk = a; if (a > 1e-4) { ss += a * a; n++; } }
+    return { peak: Math.round(pk * 1000) / 1000, rms: Math.round(Math.sqrt(ss / Math.max(1, n)) * 1000) / 1000 };
+  };
   SOUNDS.lieMine = (t, v) => playBuffer('lieMine', t, v);
   SOUNDS.runeMine = (t, v) => playBuffer('runeMine', t, v);
   // 내 소리 파일 (거탐·룬). 브라우저에만 저장돼요 (ma.sounds)
@@ -2404,7 +2573,7 @@
     if (!buf) return;
     const src = actx.createBufferSource(), g = actx.createGain();
     src.buffer = buf; g.gain.value = v;
-    src.connect(g).connect(actx.destination);
+    src.connect(g).connect(outNode());
     src.start(t);
   }
   SOUNDS.lieFile = (t, v) => playMine('lie', t, v);
@@ -3299,6 +3468,7 @@ body.rune #fr{animation-name:fr}
     mm.title = null;
     Object.assign(mm.map, { title: null, stableSince: 0, leftAt: 0, pending: 0 });
     for (const k of ['rune', 'user']) Object.assign(mm[k], { hits: 0, miss: 0, active: false, quiet: false, cands: [], passed: [] });
+    Object.assign(curse, { hits: 0, miss: 0, active: false, quiet: false, box: null });
     drawMmZoom();
   }
   function resetDetectors() {
@@ -3741,6 +3911,7 @@ body.rune #fr{animation-name:fr}
       checkBlack(now);
       if (src.mode !== 'none' && src.w) {
         if (now - mm.lastScan >= (S.scanMs || 250)) { mm.lastScan = now; if (S.minimap.roi) scanMinimap(); else autoMinimap(); }
+        if (S.rules.rune.enabled && S.rules.rune.curse && now - curse.last >= CURSE.EVERY) { curse.last = now; checkCurse(now); }
         if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= S.lie.interval * 1000) { yolo.lastRun = now; runLie(); }
         // 워커가 응답 없이 오래 걸리면 풀어 줘요
         if (yolo.busy && now - (yolo.busyAt || 0) > 15000) yolo.busy = false;
@@ -3862,6 +4033,18 @@ body.rune #fr{animation-name:fr}
         if (!S.alerts.popup.enabled) { S.alerts.popup.enabled = true; saveSettings(); bindAll(); log('서브 모니터 큰 알림 창을 켰어요 (PC 기본)', 'ok'); }
         try { localStorage.setItem('ma.popupDefault', '1'); } catch (e) { /* 무시 */ }
       }
+    }
+    // 알림 소리 크게 (사용자 12-09 "노트북 알림 소리 크게, PC도"): 이미 쓰던 크롬에도 한 번만 소리 크기 1 + '소리 더 크게' 켬.
+    // 그 뒤에 직접 줄이면 그대로 둬요. 소리 크기 0(일부러 끈 것)은 안 건드려요
+    let loudOn = '';
+    try { loudOn = localStorage.getItem('ma.loudDefault') || ''; } catch (e) { loudOn = ''; }
+    if (!loudOn) {
+      const v = Number(S.alerts.volume);
+      if (v > 0 && v < 1) S.alerts.volume = 1;
+      S.alerts.loud = true;
+      saveSettings(); bindAll();
+      log('알림 소리를 크게 했어요 (소리 크기 1 + 소리 더 크게). [알림 방법]에서 줄일 수 있어요', 'ok');
+      try { localStorage.setItem('ma.loudDefault', '1'); } catch (e) { /* 무시 */ }
     }
     if (/^[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$/.test(code) && S.collect.share.code !== code) {
       S.collect.share.code = code; S.collect.share.enabled = true; saveSettings(); bindAll(); updShareStat();
