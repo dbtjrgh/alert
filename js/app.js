@@ -2930,7 +2930,9 @@ body.rune #fr{animation-name:fr}
       // 탭 크기가 달라서 '화면 크기가 달라요' 가 먼저 걸려 감시 멈춤 알림이 안 갔어요 (노트북 순서는 전과 같아요)
       const pcGone = IS_PC && gone;
       if (!roi) it.push(['warn', '미니맵 위치가 필요해요', '미니맵 지정', () => setMode('roi-mini')]);
-      else if (!pcGone && live && src.w && ref && !crop.rect && (Math.abs(src.w - ref.w) > ref.w * 0.02 || Math.abs(src.h - ref.h) > ref.h * 0.02)) it.push(['warn', `화면 크기(${src.w}×${src.h})가 달라요 — 미니맵 다시 지정`, '미니맵 지정', () => setMode('roi-mini')]);
+      // 디스코드가 방송을 화면 가득 보여 줄 때(crop.full)도 방송 자리를 잘라 볼 때처럼 크기가 다른 게 당연해요 — 화면 가득은 미니맵에서
+      // 내 캐릭터를 봐야만 정해지니 미니맵도 맞는 거예요 (사용자 12-08 "고쳐 줘": 노란 점이 보이는데 '크기 달라요' 로 준비 끝이 안 떴어요)
+      else if (!pcGone && live && src.w && ref && !crop.rect && !crop.full && (Math.abs(src.w - ref.w) > ref.w * 0.02 || Math.abs(src.h - ref.h) > ref.h * 0.02)) it.push(['warn', `화면 크기(${src.w}×${src.h})가 달라요 — 미니맵 다시 지정`, '미니맵 지정', () => setMode('roi-mini')]);
       else if (!pcGone && odd) it.push(['warn', '방송 자리가 이상해요 — 미니맵이 어긋날 수 있어요', '미니맵 지정', () => setMode('roi-mini')]);
       // 이번 공유에서 노란 점을 본 적이 있는데 1분 넘게 안 보이면: 미니맵 자리가 아니라 게임이 가려졌거나 꺼진 거예요
       // (사용자 12-07: "노트북에서 확인하면서 메이플 할 거면 창이 뒤로 가 있어도…" → 전체 화면 공유는 보이는 것만 봐서, 가려지면 바로 알려 줘요)
