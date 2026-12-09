@@ -59,7 +59,8 @@
       rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20, curse: true, iconGate: false },
       user: { enabled: false, color: [255, 0, 0], tol: 40, minArea: 2, maxArea: 60, confirm: 2, clear: 12 },
     },
-    lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true },
+    // click: 클릭형 거탐의 기운 금색 글씨로도 알리기 (12-10)
+    lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true, click: true },
     janus: { enabled: false, roi: null, ref: null, lead: 10 },
     exp: { enabled: false, mode: 'bar', roi: null, ref: null, everySec: 5 },
     alerts: {
@@ -1268,6 +1269,135 @@
     if (curse.active && curse.miss >= CURSE.CLEAR) { curse.active = false; curse.quiet = false; log('룬 저주 문구가 사라졌어요'); }
     const st = $('curseStat');
     if (st) st.textContent = b ? `보임${curse.quiet ? ' (맵 이동 직후라 조용히)' : ''}` : curse.active ? '잠깐 안 보임' : '없음';
+  }
+
+  // ── 클릭형 거탐 글씨 (12-10, 사용자 "지금 고쳐") ──
+  // 12-07 21:48 노트북에서 실제로 만난 클릭형 거탐("거짓말 탐지기가 발동되었습니다 / 입력을 위해 먼저 2번 클릭하세요")을
+  // 거탐 AI 가 0.37(노트북)·0.39(PC)로 봐서 기준 0.45 아래로 놓쳤어요. 이 거탐은 금색 큰 글씨 4줄이 10~30도 기울어 떠요.
+  // 그래서 화면을 540 높이로 줄여 금색 글씨 덩어리를 찾고, 글자 줄이 기울어(9~36도) 4줄 이상 또렷이 떨어져 있으면 거탐으로 봐요.
+  // 데미지 숫자·퀘스트 글씨는 수평이라 걸러져요. 같은 자리에서 2번 연속(1초 간격) 보여야 알려요 (거탐 글씨는 15초 그대로 있어요).
+  // 시험(12-10): 클릭형 거탐 사진 노트북 6/11·PC 방송 화질 5/11 (못 잡은 것 중 3장은 AI 가 잡음),
+  // 거탐 없는 실제 화면 130장(노트북 사냥·인벤 오알림·PC 오알림 화면)은 노트북·PC 둘 다 0장.
+  const CLICK = { EVERY: 1000, H: 540, CELL: 12, CONFIRM: 2, CLEAR: 3 };
+  const clk = { last: 0, hits: 0, miss: 0, box: null, active: false, graceLogged: false };
+  const clkC = document.createElement('canvas');
+  const isClickGold = (R, G, B) => R >= 170 && G >= 0.45 * R && G <= R + 10 && B <= 0.65 * G && R - B >= 75;
+  // 점들(x,y 번갈아)의 글자 줄 모양: 가장 또렷한 기울기 a, 수평 대비 또렷함 r, 줄 봉우리 수 pk, 깊은 골 수 deep, 줄 간격 고름 gcv
+  function clickLines(P) {
+    const n = P.length / 2;
+    let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+    for (let k = 0; k < P.length; k += 2) { const x = P[k], y = P[k + 1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2, R = Math.ceil(Math.hypot(x1 - x0, y1 - y0) / 2) + 2;
+    let best = null, s0 = 0;
+    for (let a = -45; a <= 45; a += 3) {
+      const r = a * Math.PI / 180, sn = Math.sin(r), cs = Math.cos(r);
+      const H = new Float32Array(2 * R + 1);
+      for (let k = 0; k < P.length; k += 2) H[Math.round(-(P[k] - mx) * sn + (P[k + 1] - my) * cs) + R]++;
+      let ss = 0; for (const v of H) ss += v * v;
+      const S = ss / n;
+      if (a === 0) s0 = S;
+      if (!best || S > best.S) best = { a, S, H };
+    }
+    const H = best.H, L = H.length, sm = new Float32Array(L);
+    for (let t = 0; t < L; t++) { let v = 0, c = 0; for (let u = t - 2; u <= t + 2; u++) if (u >= 0 && u < L) { v += H[u]; c++; } sm[t] = v / c; }
+    let mxv = 0; for (const v of sm) if (v > mxv) mxv = v;
+    const pk = [];
+    for (let t = 1; t < L - 1; t++) if (sm[t] >= 0.35 * mxv && sm[t] >= sm[t - 1] && sm[t] > sm[t + 1]) {
+      if (pk.length && t - pk[pk.length - 1] < 5) { if (sm[t] > sm[pk[pk.length - 1]]) pk[pk.length - 1] = t; } else pk.push(t);
+    }
+    let deep = 0;
+    for (let i = 1; i < pk.length; i++) { let lo = 1e9; for (let t = pk[i - 1]; t <= pk[i]; t++) lo = Math.min(lo, sm[t]); if (lo <= 0.45 * Math.min(sm[pk[i - 1]], sm[pk[i]])) deep++; }
+    const gaps = []; for (let i = 1; i < pk.length; i++) gaps.push(pk[i] - pk[i - 1]);
+    const gm = gaps.length ? gaps.reduce((p, v) => p + v, 0) / gaps.length : 0;
+    const gcv = gaps.length > 1 ? Math.sqrt(gaps.reduce((p, v) => p + (v - gm) ** 2, 0) / gaps.length) / gm : 9;
+    return { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1, n, a: best.a, r: +(best.S / (s0 || 1)).toFixed(2), pk: pk.length, deep, gcv: +gcv.toFixed(2) };
+  }
+  // 고른 기준 (540 높이): 기운 글자 줄 4줄 이상이 또렷이 떨어져 있고, 덩어리가 네모에 가까움
+  function clickOk(g) {
+    const ab = Math.abs(g.a), ar = g.w / g.h;
+    return ab >= 9 && ab <= 36 && g.r >= 1.55 && g.deep >= 3 && g.pk >= 4 && g.w >= 90 && g.h >= 90 && ar >= 0.55 && ar <= 1.8 && g.n >= 300 && g.gcv <= 0.7;
+  }
+  function findClickLie(img) {
+    const w = img.width, h = img.height, d = img.data, C = CLICK.CELL;
+    const gw = Math.ceil(w / C), gh = Math.ceil(h / C), cnt = new Uint16Array(gw * gh), M = new Uint8Array(w * h);
+    for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i++) {
+      const j = i * 4;
+      if (isClickGold(d[j], d[j + 1], d[j + 2])) { M[i] = 1; cnt[((y / C) | 0) * gw + ((x / C) | 0)]++; }
+    }
+    const seen = new Uint8Array(gw * gh), out = [];
+    for (let s = 0; s < cnt.length; s++) {
+      if (cnt[s] < 3 || seen[s]) continue;
+      const q = [s]; seen[s] = 1; const cells = [];
+      while (q.length) {
+        const c = q.pop(); cells.push(c);
+        const cx = c % gw, cy = (c / gw) | 0;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+          const nn = ny * gw + nx;
+          if (cnt[nn] >= 3 && !seen[nn]) { seen[nn] = 1; q.push(nn); }
+        }
+      }
+      const P = [];
+      for (const c of cells) {
+        const cx = (c % gw) * C, cy = ((c / gw) | 0) * C;
+        for (let y = cy; y < Math.min(h, cy + C); y++) for (let x = cx; x < Math.min(w, cx + C); x++) if (M[y * w + x]) P.push(x, y);
+      }
+      if (P.length / 2 < 150) continue;
+      const g = clickLines(P);
+      if (g.w < 40 || g.h < 30) continue;
+      if (clickOk(g)) out.push(g);
+      // 다른 금색 것(퀘스트 글씨·노란 숫자)과 붙어 큰 덩어리가 되면, 그 안을 200칸 창으로 나눠 다시 봐요
+      if (g.w > 240 || g.h > 240) {
+        const WS = 200, ST = 40;
+        for (let wy = g.y; wy <= Math.max(g.y, g.y + g.h - WS); wy += ST) for (let wx = g.x; wx <= Math.max(g.x, g.x + g.w - WS); wx += ST) {
+          const Q = [];
+          for (let k = 0; k < P.length; k += 2) if (P[k] >= wx && P[k] < wx + WS && P[k + 1] >= wy && P[k + 1] < wy + WS) Q.push(P[k], P[k + 1]);
+          if (Q.length / 2 < 300) continue;
+          const sg = clickLines(Q);
+          if (clickOk(sg)) out.push(sg);
+        }
+      }
+    }
+    out.sort((p, q) => q.n - p.n);
+    return out[0] || null;
+  }
+  // 지금 화면(또는 시험용 그림)에서 찾기 → 찾으면 화면 좌표 상자, 못 찾으면 null
+  function detectClickLie(cv, W, H) {
+    const k = H / CLICK.H, w = Math.max(8, Math.round(W / k));
+    if (clkC.width !== w || clkC.height !== CLICK.H) { clkC.width = w; clkC.height = CLICK.H; }
+    const x = clkC.getContext('2d', { willReadFrequently: true });
+    x.imageSmoothingEnabled = true; x.imageSmoothingQuality = 'high';
+    x.drawImage(cv, 0, 0, W, H, 0, 0, w, CLICK.H);
+    const g = findClickLie(x.getImageData(0, 0, w, CLICK.H));
+    return g ? { x: g.x * k, y: g.y * k, w: g.w * k, h: g.h * k, g } : null;
+  }
+  window.__maClickLie = (el) => { // 시험용: 그림 하나에서 찾기
+    const c = document.createElement('canvas'); c.width = el.naturalWidth || el.width; c.height = el.naturalHeight || el.height;
+    c.getContext('2d').drawImage(el, 0, 0);
+    const b = detectClickLie(c, c.width, c.height);
+    return { found: !!b, box: b };
+  };
+  function checkClickLie(now) {
+    let b = null;
+    try { b = detectClickLie(fc, src.w, src.h); } catch (e) { return; }
+    // 오알림으로 기록한 자리, 알리미 자기 창 안이면 빼요 (AI 거탐과 같은 규칙)
+    if (b && lieIgnore.some((g) => nIou(g, { x: b.x / src.w, y: b.y / src.h, w: b.w / src.w, h: b.h / src.h }) >= 0.5)) b = null;
+    const sr = b && selfRectInFrame();
+    if (sr) { const cx = b.x + b.w / 2, cy = b.y + b.h / 2; if (cx >= sr.x && cx <= sr.x + sr.w && cy >= sr.y && cy <= sr.y + sr.h) b = null; }
+    // 같은 자리(가운데끼리 거리가 상자 크기의 절반 안)에서 이어 보여야 쳐요
+    const same = b && clk.box && Math.hypot(b.x + b.w / 2 - clk.box.x - clk.box.w / 2, b.y + b.h / 2 - clk.box.y - clk.box.h / 2) <= 0.5 * Math.max(b.w, b.h);
+    if (b) { clk.hits = same ? clk.hits + 1 : 1; clk.miss = 0; clk.box = b; } else { clk.hits = 0; clk.miss++; }
+    if (clk.active && clk.miss >= CLICK.CLEAR) { clk.active = false; clk.box = null; log('클릭형 거탐 글씨가 사라졌어요'); }
+    if (clk.hits < CLICK.CONFIRM || clk.active || src.mode === 'none') return;
+    const inGrace = src.mode === 'share' && src.startedAt && Date.now() - src.startedAt < LIE_GRACE_MS;
+    if (inGrace) { if (!clk.graceLogged) { clk.graceLogged = true; log('화면 공유를 막 시작해서 거탐 알림은 잠깐 쉬어요 (클릭형 글씨)'); } return; }
+    clk.active = true;
+    if (yolo.active) return; // AI 가 이미 알렸어요
+    yolo.active = true; yolo.low = 0; // AI 쪽이 같은 거탐을 또 알리지 않게 (AI 점수가 낮게 3번 나오면 AI 쪽은 저절로 풀려요)
+    const boxes = [{ x: b.x, y: b.y, w: b.w, h: b.h, score: 0, m: 'click' }];
+    const sample = () => saveSample('frame', 'lie_detected', frameBlob(), { best: 0, boxes, w: src.w, h: src.h, click: b.g });
+    if (fireAlert('lie', 'lie', '거짓말 탐지기가 떴어요! (클릭형 글씨)', { feedback: 'lie', sample, boxes, fw: src.w, fh: src.h })) saveShotFile('lie', boxes);
   }
 
   // ── 우리 룬 모델 (작은 CNN, models/rune_cnn.onnx) ──
@@ -3534,6 +3664,7 @@ body.rune #fr{animation-name:fr}
     Object.assign(mm.map, { title: null, stableSince: 0, leftAt: 0, pending: 0 });
     for (const k of ['rune', 'user']) Object.assign(mm[k], { hits: 0, miss: 0, active: false, quiet: false, cands: [], passed: [] });
     Object.assign(curse, { hits: 0, miss: 0, active: false, quiet: false, box: null });
+    Object.assign(clk, { hits: 0, miss: 0, active: false, box: null, graceLogged: false });
     drawMmZoom();
   }
   function resetDetectors() {
@@ -3977,6 +4108,7 @@ body.rune #fr{animation-name:fr}
       if (src.mode !== 'none' && src.w) {
         if (now - mm.lastScan >= (S.scanMs || 250)) { mm.lastScan = now; if (S.minimap.roi) scanMinimap(); else autoMinimap(); }
         if (S.rules.rune.enabled && S.rules.rune.curse && now - curse.last >= CURSE.EVERY) { curse.last = now; checkCurse(now); }
+        if (S.lie.enabled && S.lie.click !== false && now - clk.last >= CLICK.EVERY) { clk.last = now; checkClickLie(now); }
         if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= S.lie.interval * 1000) { yolo.lastRun = now; runLie(); }
         // 워커가 응답 없이 오래 걸리면 풀어 줘요
         if (yolo.busy && now - (yolo.busyAt || 0) > 15000) yolo.busy = false;

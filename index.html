@@ -172,6 +172,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div class="row"><label>모델</label><select data-bind="lie.model" id="selLieModel"><option value="lie_all_int8.onnx">합친 모델 (기본 + 새 유형, 추천)</option><option value="lie_int8.onnx">기본 (YOLOv8m)</option><option value="lie_n_int8.onnx">우리 모델 (직접 학습)</option></select></div>
         <div class="row"><span class="lbl">모델 상태</span><span id="modelState" class="stat">불러오는 중…</span></div>
         <div class="row"><span class="lbl">모델 업데이트</span><span id="updState" class="stat">확인 중…</span><button class="small" id="btnUpdNow">지금 확인</button></div>
+        <div class="row"><label>클릭형 글씨로도 알리기</label><input type="checkbox" data-bind="lie.click"><span class="hint">'2번 클릭하세요' 기운 금색 글씨가 같은 자리에 2초 보이면 알림 (AI가 놓친 클릭형 거탐용)</span></div>
         <div class="row"><label>새 유형 모델 같이</label><input type="checkbox" data-bind="lie.extra"><span id="lieExtraState" class="stat">확인 중…</span></div>
         <div class="row"><label>기준 점수</label><input class="grow" type="range" min="0.2" max="0.9" step="0.05" data-bind="lie.threshold"><span class="val" data-show="lie.threshold"></span></div>
         <div class="hint">낮추면 더 잘 잡지만 오알림이 늘어요. 기본 0.45</div>
@@ -343,6 +344,6 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 <footer>개인용 비공식 도구예요. 화면을 이 브라우저 안에서만 분석하고, 게임에 입력이나 클릭은 하지 않아요. 거탐은 알림이 오면 직접 풀어야 해요.</footer>
 
 <script src="js/glyph-ocr.js"></script>
-<script src="js/app.js?v=20261209205606"></script>
+<script src="js/app.js?v=20261210012025"></script>
 </body>
 </html>
