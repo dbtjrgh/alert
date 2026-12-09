@@ -103,9 +103,15 @@
   const saveTemplates = () => store.set('ma.templates', templates);
   const saveIgnore = () => store.set('ma.ignore', ignoreList);
   // 거탐 오알림 자리: [{x,y,w,h}] 화면 크기 대비 0~1 비율 (오알림 버튼을 누를 때 그 박스를 기억해요)
-  let lieIgnore = store.get('ma.lieIgnore', []);
-  if (!Array.isArray(lieIgnore)) lieIgnore = [];
+  // PC 기본 설정(presets/pc.json)에는 이게 [{value:[{x,y,w,h}], Count:1}] 로 감싸져 들어가 있었어요(파워셸이 배열을 저장하다 생긴 모양).
+  // 그러면 x·y 가 없어서 PC 에선 이 자리 기억이 한 번도 안 맞았어요 (12-09 PC·노트북 차이 점검에서 찾음) → 읽을 때 풀어서 바로잡아요
+  const normLieIgnore = (a) => (Array.isArray(a) ? a : [])
+    .flatMap((g) => (g && Array.isArray(g.value) ? g.value : [g]))
+    .filter((g) => g && [g.x, g.y, g.w, g.h].every(Number.isFinite) && g.w > 0 && g.h > 0);
+  const rawLieIgnore = store.get('ma.lieIgnore', []);
+  let lieIgnore = normLieIgnore(rawLieIgnore);
   const saveLieIgnore = () => store.set('ma.lieIgnore', lieIgnore);
+  if (JSON.stringify(rawLieIgnore) !== JSON.stringify(lieIgnore)) saveLieIgnore();
   const saveTimerRun = () => store.set('ma.timerRun', timerRun);
 
   // ───────────────────────── 화면 소스 ─────────────────────────
@@ -3301,6 +3307,8 @@ body.rune #fr{animation-name:fr}
   }
   // 작은 네모에 쓸 짧은 알림 글자
   const pipShort = (c) => (c.kind === 'lie' ? '거탐!' : c.kind === 'rune' ? (/curse/.test(c.key) ? '룬 저주!' : '룬!') : c.msg);
+  // 작은 네모엔 긴 경고가 잘려서(가장 작을 때 안쪽 242px) 짧게
+  const pipWarnShort = (t) => (/까맣/.test(t) ? '! 화면이 까매요' : /게임 화면/.test(t) ? '! 게임이 안 보여요' : /미니맵/.test(t) ? '! 미니맵 못 찾음' : `! ${t}`);
   async function openPip() {
     if (pipWin && !pipWin.closed) { try { pipWin.focus(); } catch (e) { /* 무시 */ } return; }
     let w = null;
@@ -3341,7 +3349,7 @@ body.rune #fr{animation-name:fr}
       const fl = cur && (cur.kind === 'lie' || cur.kind === 'rune') ? `flash-${cur.kind}` : '';
       const mini = pipMini();
       if (cur) { a.className = ''; a.textContent = fl ? (mini ? pipShort(cur) : cur.msg) : `${cur.msg} — 눌러서 확인`; }
-      else if (ready.pipWarn) { a.className = 'warn'; a.textContent = mini ? `! ${ready.pipWarn}` : ready.pipWarn; } // 화면이 까맣거나 게임이 가려졌을 때 (소리 없이 글만)
+      else if (ready.pipWarn) { a.className = 'warn'; a.textContent = mini ? pipWarnShort(ready.pipWarn) : ready.pipWarn; } // 화면이 까맣거나 게임이 가려졌을 때 (소리 없이 글만)
       else if (pipBig()) { a.className = 'warn'; a.textContent = mini ? '여기를 한 번 누르면 작아져요 → 구석으로 끌어 두세요' : '여기를 한 번 누르면 얇은 막대로 줄어들어요'; }
       else if (mini) { a.className = 'none'; a.textContent = src.mode === 'share' ? '● 알리미 감시 중' : '○ 화면 공유 안 함'; }
       else { a.className = 'none'; a.textContent = '알림 없음 · 막대를 화면 위·아래 가장자리로 끌어다 두세요'; }
@@ -4120,7 +4128,7 @@ body.rune #fr{animation-name:fr}
       setRuneIcon(isPlainObj(data.runeIcon) ? data.runeIcon : null);
       ignoreList = Array.isArray(data.ignore) ? data.ignore : [];
       saveIgnore();
-      lieIgnore = Array.isArray(data.lieIgnore) ? data.lieIgnore : [];
+      lieIgnore = normLieIgnore(data.lieIgnore);
       saveLieIgnore();
       if (isPlainObj(data.glyphs)) {
         glyphs = data.glyphs;
