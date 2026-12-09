@@ -55,7 +55,8 @@
     rules: {
       // repeatSec: 알림이 울린 룬을 안 먹으면 다시 알림(0=끔), arriveSec: 맵 이동 직후 이 시간 안에 보이는 룬(이미 있던 룬)은 안 울림(0=끔)
       // curse: 화면 위쪽 가운데 '룬 저주' 보라 상자가 뜨면 바로 알림 (12-09)
-      rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20, curse: true },
+      // iconGate: 배운 룬 아이콘 그림과 맞춰 보고 걸러내기 (12-09 기본 끔: 반투명 미니맵이라 진짜 룬을 떨어뜨렸어요)
+      rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20, curse: true, iconGate: false },
       user: { enabled: false, color: [255, 0, 0], tol: 40, minArea: 2, maxArea: 60, confirm: 2, clear: 12 },
     },
     lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true },
@@ -63,7 +64,8 @@
     exp: { enabled: false, mode: 'bar', roi: null, ref: null, everySec: 5 },
     alerts: {
       // loud: 효과음을 키운 뒤 압축기로 눌러 찢어지지 않게 더 크게 (사용자 12-09 "알림 소리 크게 좀")
-      volume: 1, loud: true, tts: false, notify: true, loopSec: 3, repeat: 3, cooldownSec: 30, discord: '', tgToken: '', tgChat: '', shot: true,
+      // pipMini: 노트북 알림 막대를 구석의 작은 네모로 (12-09)
+      volume: 1, loud: true, pipMini: true, tts: false, notify: true, loopSec: 3, repeat: 3, cooldownSec: 30, discord: '', tgToken: '', tgChat: '', shot: true,
       soundSet: 'mine', flash: true, flashSec: 3, saveShot: true,
       phone: { lie: true, rune: true, user: true, tpl: true, janus: true, timer: false, system: true },
       // 다른 모니터에 큰 알림 창 (책상 = 메인 컴 서브 모니터용, 사용자 12-01). 노트북 하나로 할 땐 꺼 둬요(게임을 가려요)
@@ -1084,6 +1086,11 @@
   function trackMap(now) {
     const m = mm.map, t = mm.title;
     if (!t || t.n < 30 || t.solid > 0.15) { m.pending = 0; return; } // 글자가 안 보이거나 글자가 아닌 것(창·구름)
+    // 미니맵 영역이 바뀌면 맵 이름을 읽는 자리도 바뀌어요 → 맵 이동으로 치지 않고 새 자리를 기준으로만 다시 잡아요
+    // (12-09 노트북: 영역이 왔다 갔다 할 때마다 '맵 이동'이 되면 룬 알림이 20초씩 조용해져요. 진짜 맵 이동은 영역보다 맵 이름이 먼저 바뀌어요)
+    const rk = mm.roi ? `${mm.roi.x},${mm.roi.y},${mm.roi.w},${mm.roi.h}` : '';
+    if (m.title && m.roiKey !== rk) { m.title = t; m.roiKey = rk; m.pending = 0; return; }
+    m.roiKey = rk;
     if (!m.title) { m.title = t; m.stableSince = now; m.pending = 0; return; } // 알리미를 켠 순간의 맵은 '방금 들어옴'이 아니에요
     if (maskDiff(t, m.title) <= 0.4) { m.pending = 0; return; }
     if (++m.pending < 2) return;
@@ -1372,6 +1379,26 @@
     const pad = Math.max(2, Math.round(3 * s));
     return { x: best.x0 + 1, y: best.y0 + pad, w: best.x1 - best.x0 - 1, h: best.y1 - best.y0 - pad * 2 };
   }
+  // 미니맵 영역(테두리 안쪽) r 의 흰 테두리 네 변이 지금 화면에 그대로 있는지 (findMinimapIn 과 같은 흰색 기준, 각 변 75% 이상)
+  function mmBorderOk(img, r, fh) {
+    const W = img.width, H = img.height, d = img.data, s = fh / 1080, pad = Math.max(2, Math.round(3 * s));
+    const x0 = r.x - 1, x1 = r.x + r.w, y0 = r.y - pad, y1 = r.y + r.h + pad; // findMinimapIn 끝줄의 거꾸로
+    if (x0 < 0 || y0 < 0 || x1 >= W || y1 >= H) return false;
+    const wh = (x, y) => {
+      const j = (y * W + x) * 4, R = d[j], G = d[j + 1], B = d[j + 2];
+      const mn = Math.min(R, G, B), mx = Math.max(R, G, B);
+      return mn >= 130 && mx - mn <= 60;
+    };
+    // 가로줄은 위·아래 ±2줄 중 가장 흰 줄, 세로줄은 좌·우 ±2칸 중 가장 흰 칸 (반올림·둥근 모서리 여유)
+    const row = (yc) => { let b = 0; for (let y = yc - 2; y <= yc + 2; y++) { if (y < 0 || y >= H) continue; let n = 0; for (let x = x0 + 6; x <= x1 - 6; x++) if (wh(x, y)) n++; b = Math.max(b, n / Math.max(1, x1 - x0 - 11)); } return b; };
+    const col = (xc) => { let b = 0; for (let x = xc - 2; x <= xc + 2; x++) { if (x < 0 || x >= W) continue; let n = 0; for (let y = y0 + 6; y <= y1 - 6; y++) if (wh(x, y)) n++; b = Math.max(b, n / Math.max(1, y1 - y0 - 11)); } return b; };
+    return row(y0) >= 0.75 && row(y1) >= 0.75 && col(x0) >= 0.75 && col(x1) >= 0.75;
+  }
+  window.__maMmBorderOk = (el, r) => { // 시험용
+    const c = document.createElement('canvas'); c.width = el.naturalWidth || el.width; c.height = el.naturalHeight || el.height;
+    const x = c.getContext('2d'); x.drawImage(el, 0, 0);
+    return mmBorderOk(x.getImageData(0, 0, Math.round(c.width * 0.5), Math.round(c.height * 0.55)), r, c.height);
+  };
   window.__maFindMm = (el) => { // 시험용: 그림 하나에서 찾기
     const c = document.createElement('canvas'); c.width = el.naturalWidth || el.width; c.height = el.naturalHeight || el.height;
     const x = c.getContext('2d'); x.drawImage(el, 0, 0);
@@ -1390,9 +1417,12 @@
     if (!f) { mmf.cand = null; return; }
     const tol = Math.max(3, Math.round(4 * src.h / 1080));
     const near = (a, b) => a && b && Math.abs(a.x - b.x) <= tol && Math.abs(a.y - b.y) <= tol && Math.abs(a.w - b.w) <= tol && Math.abs(a.h - b.h) <= tol;
+    const cur = getRoi(S.minimap, '');
+    // 지금 영역의 흰 테두리가 그대로 보이면 바꾸지 않아요 (사용자 12-09 노트북: 미니맵 뒤로 비친 큰 데미지 숫자의 흰 테두리를
+    // 미니맵 테두리로 잘못 봐서 영역이 167×84 ↔ 210×61 로 왔다 갔다 했어요 → 룬이 빠지거나 '맵 이동'으로 착각)
+    if (cur && !near(f, cur) && mmBorderOk(img, cur, src.h)) { mmf.cand = null; return; }
     if (!near(f, mmf.cand)) { mmf.cand = f; return; } // 두 번 연속 같은 자리일 때만
     mmf.found = { ...f, fw: src.w, fh: src.h, at: now };
-    const cur = getRoi(S.minimap, '');
     if (near(f, cur)) return;
     S.minimap.roi = { x: f.x, y: f.y, w: f.w, h: f.h };
     S.minimap.ref = { w: src.w, h: src.h };
@@ -1448,10 +1478,14 @@
       // 방송 화면에서는 배운 룬 아이콘 그림(PC 기본 설정에 든 11×10 = 노트북 원본에서 배운 것)과 맞춰 보지 않아요.
       // 사용자 12-08 실기: 미니맵에 룬 후보는 잡히는데 '통과 0' — 방송은 번지고 흐려서 그림과 안 맞았어요.
       // (26차 시험은 그림 없이 해서 이걸 놓쳤어요. 방송 색 기준·15칸·오알림 0장 시험은 그림 없이 한 것이라 그 조건과 같아져요)
-      const useIcon = runeIcon && rx.match !== 'stream';
+      // 노트북도 그림 대조를 기본으로 안 해요 (사용자 12-09 노트북 실기: "룬 알림이 안 왔어"). 미니맵이 반투명이라 뒤의 큰 데미지
+      // 숫자가 비쳐서 진짜 룬이 '후보 1 · 통과 0'으로 떨어졌어요(저장 사진 18:21:39·18:22:40). 11-30부터 저장된 미니맵 445장 중
+      // 후보가 잡힌 건 그 진짜 룬 2장뿐이라 색·크기·연속 확인만으로 충분해요. 설정의 '아이콘 모양으로도 거르기'(iconGate)로 다시 켤 수 있어요
+      const useIcon = runeIcon && rx.match !== 'stream' && rr.iconGate === true;
       const pre = rs.cands.filter((b) => !isIgnored(b)
         && (!rr.shape || (b.shape = diamondScore(img, b, rr)) >= 0.7)
-        && (b.ncc = verifyIcon(b)) >= (useIcon ? rr.verify : 0));
+        // 그림 대조를 안 할 땐 점수는 기록만 하고 거르지 않아요 (예전엔 0 미만이면 떨어졌어요 — 반투명 미니맵에선 음수도 나와요)
+        && ((b.ncc = verifyIcon(b)) >= rr.verify || !useIcon));
       const ctx = { img, hash: mm.hash, roi: { x: r.x, y: r.y, w: r.w, h: r.h } };
       if (rr.cnn && runeCnn.ready && pre.length) {
         // 우리 모델로 한 번 더 확인 (워커가 바쁘면 이번 검사는 건너뛰어요)
@@ -3148,8 +3182,8 @@ body.rune #fr{animation-name:fr}
       else if (live && !(mm.selfSeenAt && mm.selfSeenAt >= since)) it.push(['warn', '미니맵 확인 중… — 게임 화면 미니맵에서 내 캐릭터(노란 점)를 찾고 있어요']);
       else it.push(['ok', live ? '미니맵 맞음 (내 캐릭터 보임)' : '미니맵 지정됨']);
     }
-    if (pipWin) it.push(pipBig() ? ['warn', '알림 막대가 크게 떠 있어요 — 막대를 한 번 누르면 얇아져요'] : ['ok', '알림 막대 열림']);
-    else if (!IS_PC) it.push(['warn', '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
+    if (pipWin) it.push(pipBig() ? ['warn', pipMini() ? '알림 네모가 크게 떠 있어요 — 한 번 누르면 작아져요' : '알림 막대가 크게 떠 있어요 — 막대를 한 번 누르면 얇아져요'] : ['ok', pipMini() ? '구석 알림 네모 열림' : '알림 막대 열림']);
+    else if (!IS_PC) it.push(['warn', pipMini() ? '알리미 창을 한 번 클릭하면 구석 알림 네모가 열려요' : '알리미 창을 한 번 클릭하면 알림 막대가 열려요', '열기', () => openPip()]);
     // 서브 모니터 큰 알림 창 (PC 기본으로 켜짐, 사용자 12-08 "기본적으로 다 해놔"): 크롬 권한은 사람이 한 번 눌러야만 줄 수 있어요
     if (S.alerts.popup && S.alerts.popup.enabled && winPerm.state && winPerm.state !== 'unsupported') {
       if (winPerm.state === 'granted') it.push(['ok', '큰 알림 창: 서브 모니터']);
@@ -3236,27 +3270,47 @@ body.rune #fr{animation-name:fr}
     @keyframes pl{0%{background:#d0101a}50%{background:#e0c000}}
     @keyframes pr{0%{background:#7a22d0}50%{background:#1fa8d8}}
     body.flash-lie .g,body.flash-rune .g{display:none}
-    body.flash-lie #a,body.flash-rune #a{font-size:clamp(18px,55vh,46px);background:rgba(0,0,0,.4);border-color:#fff;color:#fff}`;
+    body.flash-lie #a,body.flash-rune #a{font-size:clamp(18px,55vh,46px);background:rgba(0,0,0,.4);border-color:#fff;color:#fff}
+    body.mini{padding:0 6px;justify-content:center}
+    body.mini .g{display:none}
+    body.mini #a,body.mini #a.none,body.mini #a.warn{padding:3px 6px;font-size:clamp(13px,min(26vh,7vw),40px);text-align:center}
+    body.mini #a.none{color:#3ecf8e;font-weight:700}
+    body.mini.flash-lie #a,body.mini.flash-rune #a{font-size:min(62vh,19vw);padding:0 4px;border:none;background:transparent;text-shadow:0 0 6px #000,0 0 2px #000}`;
   // 크롬(158, 노트북 시험 12-08)은 막대를 요청한 크기 대신 알리미 창 크기·자리로 열고, 여는 클릭을 다 써 버려서
   // 바로 줄이면 "resizeTo() requires user activation" 으로 막혀요 → 다음 클릭(막대나 알리미 창)에서 막대 크기로 줄여요.
   // 사용자가 직접 늘려 둔 막대는 그대로 (막대 높이의 2배를 넘을 때만)
   const PIP_H = 96;
   const pipW = () => Math.min(1900, Math.round((screen.availWidth || 1536) * 0.8));
-  const pipBig = () => !!(pipWin && !pipWin.closed && pipWin.innerHeight > PIP_H * 2);
+  // 노트북은 긴 막대 대신 구석의 작은 네모 (사용자 12-09 "알림막대 키고 메플을 어케하니" → "구석에 작게").
+  // 크롬은 클릭 없이 이 창 크기를 못 바꿔요(시험 12-09: "resizeTo() requires user activation") → 알림 때 저절로 커지게는 못 해요.
+  // 그래서 크롬이 허락하는 가장 작은 크기(시험: 안쪽 242×60, 제목줄 포함 257×102 = 노트북 화면에서 약 320×130 픽셀,
+  // 기본 미니맵 264×119 보다 조금 큼)로 두고, 알림 땐 네모 전체가 번쩍이며 큰 글씨("룬!")가 떠요. 끄면 예전 긴 막대
+  const pipMini = () => !IS_PC && S.alerts.pipMini !== false;
+  const PIP_MINI = { w: 120, h: 40 }; // 이보다 작게 달라고 하면 크롬이 최소 크기로 맞춰요
+  const pipTarget = () => (pipMini() ? PIP_MINI : { w: pipW(), h: PIP_H });
+  // 지금 크기가 바라는 모양과 크게 다른지 (처음 열 때 크롬이 알리미 창 크기로 열어요).
+  // 열고 나서 한 번 맞춘 뒤엔 사용자가 모서리를 끌어 키운 크기를 그대로 둬요 (사용자 12-09 "그렇게 작으면 내가 볼 수가 있니")
+  let pipFitted = false;
+  const pipBig = () => !pipFitted && !!(pipWin && !pipWin.closed && (pipMini() ? pipWin.innerWidth > 400 || pipWin.innerHeight > 150 : pipWin.innerHeight > PIP_H * 2 || pipWin.innerWidth < pipW() * 0.5));
   function fitPip() {
-    if (!pipBig()) return;
-    try { pipWin.resizeTo(pipW() + (pipWin.outerWidth - pipWin.innerWidth), PIP_H + (pipWin.outerHeight - pipWin.innerHeight)); } catch (e) { /* 클릭이 아니면 크롬이 막아요 */ }
+    if (pipFitted || !pipWin || pipWin.closed) return;
+    if (!pipBig()) { pipFitted = true; return; }
+    const t = pipTarget();
+    try { pipWin.resizeTo(t.w + (pipWin.outerWidth - pipWin.innerWidth), t.h + (pipWin.outerHeight - pipWin.innerHeight)); pipFitted = true; } catch (e) { /* 클릭이 아니면 크롬이 막아요 → 다음 클릭에 다시 */ }
     setTimeout(() => updPip(), 300);
   }
+  // 작은 네모에 쓸 짧은 알림 글자
+  const pipShort = (c) => (c.kind === 'lie' ? '거탐!' : c.kind === 'rune' ? (/curse/.test(c.key) ? '룬 저주!' : '룬!') : c.msg);
   async function openPip() {
     if (pipWin && !pipWin.closed) { try { pipWin.focus(); } catch (e) { /* 무시 */ } return; }
     let w = null;
-    const bw = pipW(), bh = PIP_H;
+    const bw = pipTarget().w, bh = pipTarget().h;
     try {
       if ('documentPictureInPicture' in window) w = await documentPictureInPicture.requestWindow({ width: bw, height: bh });
       else w = window.open('', 'maPip', `width=${bw},height=${bh}`);
     } catch (e) { w = window.open('', 'maPip', `width=${bw},height=${bh}`); }
     if (!w) { log('알림 막대를 열지 못했어요 (팝업 차단?)', 'warn'); return; }
+    pipFitted = false;
     const d = w.document;
     d.addEventListener('pointerdown', fitPip, true);
     d.title = '알리미 상태';
@@ -3285,11 +3339,14 @@ body.rune #fr{animation-name:fr}
       const a = d.getElementById('a');
       // 거탐·룬이면 막대 전체가 번쩍이고 문구만 크게 (누워서 노트북: 메이플 위에 항상 떠 있는 창이라 게임 포커스를 안 뺏어요)
       const fl = cur && (cur.kind === 'lie' || cur.kind === 'rune') ? `flash-${cur.kind}` : '';
-      if (cur) { a.className = ''; a.textContent = fl ? cur.msg : `${cur.msg} — 눌러서 확인`; }
-      else if (ready.pipWarn) { a.className = 'warn'; a.textContent = ready.pipWarn; } // 화면이 까맣거나 게임이 가려졌을 때 (소리 없이 글만)
-      else if (pipBig()) { a.className = 'warn'; a.textContent = '여기를 한 번 누르면 얇은 막대로 줄어들어요'; }
+      const mini = pipMini();
+      if (cur) { a.className = ''; a.textContent = fl ? (mini ? pipShort(cur) : cur.msg) : `${cur.msg} — 눌러서 확인`; }
+      else if (ready.pipWarn) { a.className = 'warn'; a.textContent = mini ? `! ${ready.pipWarn}` : ready.pipWarn; } // 화면이 까맣거나 게임이 가려졌을 때 (소리 없이 글만)
+      else if (pipBig()) { a.className = 'warn'; a.textContent = mini ? '여기를 한 번 누르면 작아져요 → 구석으로 끌어 두세요' : '여기를 한 번 누르면 얇은 막대로 줄어들어요'; }
+      else if (mini) { a.className = 'none'; a.textContent = src.mode === 'share' ? '● 알리미 감시 중' : '○ 화면 공유 안 함'; }
       else { a.className = 'none'; a.textContent = '알림 없음 · 막대를 화면 위·아래 가장자리로 끌어다 두세요'; }
-      if (d.body.className !== fl) d.body.className = fl;
+      const bc = [fl, mini ? 'mini' : ''].filter(Boolean).join(' ');
+      if (d.body.className !== bc) d.body.className = bc;
     } catch (e) { pipWin = null; }
   }
 
@@ -4253,7 +4310,9 @@ body.rune #fr{animation-name:fr}
       // 12-08 PC 는 막대 대신 서브 모니터 테두리(늘 맨 위)가 그 역할을 해요 → PC 는 막대를 저절로 안 열어요 (IS_PC)
       if (IS_PC) log('PC: 알림은 소리 + 서브 모니터 큰 알림 창 + 서브 모니터 테두리로 와요 (알림 막대는 안 열어요. 필요하면 [알림 막대] 버튼)');
       else {
-        log('알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위). 크게 뜨면 그 창을 한 번 더 누르면 얇은 막대로 줄어요 → 화면 위·아래 가장자리로 끌어다 두세요');
+        log(pipMini()
+          ? '알리미 창을 한 번 클릭하면 구석 알림 네모가 열려요 (항상 맨 위, 알림 때 네모 전체가 번쩍). 크게 뜨면 그 창을 한 번 더 누르면 작아져요 → 구석으로 끌어다 두고, 너무 작으면 모서리를 끌어 키우세요 (키운 크기는 그대로 둬요). 미니맵·화면 가운데 위는 피해서 두세요'
+          : '알리미 창을 한 번 클릭하면 알림 막대가 열려요 (항상 맨 위). 크게 뜨면 그 창을 한 번 더 누르면 얇은 막대로 줄어요 → 화면 위·아래 가장자리로 끌어다 두세요');
         // 첫 클릭은 알림 막대만 열어요. 같은 클릭으로 '창 관리' 권한까지 물었더니 막대가 클릭을 먼저 써 버려서 권한 창이 안 떴어요
         // (12-08 PC: "창 관리 권한이 없어서 화면 목록을 못 읽었어요"). 권한은 준비 상태 줄의 [허용하기] 버튼으로 따로 물어요
         document.addEventListener('pointerdown', () => { if (!pipWin) openPip(); }, { once: true, capture: true });

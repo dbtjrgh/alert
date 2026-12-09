@@ -206,6 +206,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
           <div class="row"><label>맵 이동 직후 룬</label><input type="number" min="0" max="120" step="5" data-bind="rules.rune.arriveSec"><span class="hint">초 안에 보이면 안 울림 (일퀘로 맵 옮길 때 이미 있던 룬. 0이면 끔)</span></div>
           <div class="row"><label>룬 저주 문구</label><input type="checkbox" data-bind="rules.rune.curse"><span id="curseStat" class="stat"></span><span class="hint">화면 위쪽 보라 상자가 뜨면 바로 알림 (맵 이동 직후는 위와 같이 안 울림)</span></div>
           <div class="row"><span class="lbl">아이콘 학습</span><span id="runeIconState" class="stat">없음</span><button class="small" id="btnRuneIconClear">초기화</button></div>
+          <div class="row"><label>아이콘 모양으로도 거르기</label><input type="checkbox" data-bind="rules.rune.iconGate"><span class="hint">기본 꺼짐 (미니맵이 반투명이라 진짜 룬을 떨어뜨렸어요). 엉뚱한 룬 알림이 잦을 때만 켜세요</span></div>
           <div class="row"><label>아이콘 일치 기준</label><input class="grow" type="range" min="0.3" max="0.9" step="0.05" data-bind="rules.rune.verify"><span class="val" data-show="rules.rune.verify"></span></div>
           <div class="row"><label>마름모 모양 검사</label><input type="checkbox" data-bind="rules.rune.shape"><span class="hint">룬은 마름모, 내 캐릭터 점은 동그라미라 걸러져요</span></div>
           <div class="row"><label>우리 모델로 확인</label><input type="checkbox" data-bind="rules.rune.cnn"><span id="runeCnnState" class="stat">확인 중…</span></div>
@@ -270,6 +271,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
       <summary>알림 방법</summary>
       <div class="body">
         <div class="row"><label>소리 크기</label><input class="grow" type="range" min="0" max="1" step="0.05" data-bind="alerts.volume"><span class="val" data-show="alerts.volume"></span></div>
+        <div class="row"><label>알림 막대를 구석 작은 네모로</label><input type="checkbox" data-bind="alerts.pipMini"><span class="hint">노트북용. 평소엔 작게, 알림 땐 네모 전체가 번쩍 (크롬이 클릭 없이 크기를 못 바꿔서 알림 때 커지게는 못 해요). 끄면 예전 긴 막대 — 바꾼 뒤 막대를 한 번 누르면 맞춰져요</span></div>
         <div class="row"><label>소리 더 크게</label><input type="checkbox" data-bind="alerts.loud"><span class="hint">효과음을 키우고 찢어지지 않게 눌러서 더 크게 들려요 (윈도우 소리 크기는 따로 올려 주세요)</span></div>
         <div class="row"><label>효과음</label><select data-bind="alerts.soundSet"><option value="mine">예전 알리미 소리 (거탐 띵띵띵-띵 · 룬 띵-동)</option><option value="new">새 소리 (사이렌 · 차임)</option><option value="files">내 소리 파일</option><option value="none">효과음 끄기 (음성만)</option></select></div>
         <div class="row"><span class="lbl">내 소리 파일</span><button class="small" id="btnSoundFileLie">거탐 소리</button><button class="small" id="btnSoundFileRune">룬 소리</button><button class="small danger" id="btnSoundFileClear">지우기</button><input id="soundFileLie" type="file" accept="audio/*" hidden><input id="soundFileRune" type="file" accept="audio/*" hidden></div>
@@ -341,6 +343,6 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 <footer>개인용 비공식 도구예요. 화면을 이 브라우저 안에서만 분석하고, 게임에 입력이나 클릭은 하지 않아요. 거탐은 알림이 오면 직접 풀어야 해요.</footer>
 
 <script src="js/glyph-ocr.js"></script>
-<script src="js/app.js?v=20261209015149"></script>
+<script src="js/app.js?v=20261209190407"></script>
 </body>
 </html>
