@@ -1145,6 +1145,19 @@
     const rr = S.rules.rune, rs = mm.rune;
     rs.passed = passed;
     if (passed.length) { rs.hits++; rs.miss = 0; } else { rs.miss++; rs.hits = 0; }
+    // PC 방송만: 같은 자리에서 최근 10초 안에 confirm 번 보이면 연속이 아니어도 확정해요.
+    // 사냥 중 미니맵 뒤로 데미지 숫자가 비치면 방송 화질에선 룬이 탁한 분홍회색(167,138,165)으로 뭉개져 안 잡히고
+    // (12-11 시험: 노트북 숫자 배경 룬 사진을 방송 화질로 → 후보 0), 숫자 사이로 잠깐씩만 보여서 연속 3번(0.75초)을 못 채워요
+    if (mmStream()) {
+      const now = Date.now();
+      rs.seen = (rs.seen || []).filter((p) => now - p.t < 10000);
+      for (const b of passed) rs.seen.push({ t: now, x: b.cx, y: b.cy });
+      if (passed.length && !rs.active) {
+        const b = passed[0];
+        const n = rs.seen.filter((p) => Math.abs(p.x - b.cx) < 8 && Math.abs(p.y - b.cy) < 8).length;
+        if (n > rs.hits) rs.hits = n;
+      }
+    }
     const arrive = (Number(rr.arriveSec) || 0) * 1000;
     if (rs.hits >= rr.confirm && !rs.active) {
       // 맵에 들어온 직후(arriveSec) 보인 룬도 처음 한 번은 꼭 알려요 (사용자 12-11: "처음 한번은 울려야지 처음 들어와서 본 룬인데
