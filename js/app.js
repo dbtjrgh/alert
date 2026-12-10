@@ -1146,15 +1146,12 @@
     rs.passed = passed;
     if (passed.length) { rs.hits++; rs.miss = 0; } else { rs.miss++; rs.hits = 0; }
     const arrive = (Number(rr.arriveSec) || 0) * 1000;
-    if (rs.hits >= rr.confirm && !rs.active && arrive > 0 && mm.map.leftAt && Date.now() - mm.map.leftAt < arrive) {
-      // 일퀘처럼 맵을 옮겼을 때 이미 있던 룬: 조용히 '있음'으로만 두고(다시 알림도 안 함), 사라졌다 다시 생기면 그때 알려요
+    if (rs.hits >= rr.confirm && !rs.active) {
+      // 맵에 들어온 직후(arriveSec) 보인 룬도 처음 한 번은 꼭 알려요 (사용자 12-11: "처음 한번은 울려야지 처음 들어와서 본 룬인데
+      // 이미 있던룬인지 니가 어떻게 아는데?" — 예전엔 조용히 '있음'만 표시해서, 맵 이동을 잘못 본 사냥 중 룬이 빨갛게만 뜨고 안 울렸어요).
+      // 그 룬은 예전처럼 60초 다시 알림만 안 해요(quiet)
       rs.active = true;
-      rs.quiet = true;
-      rs.lastAlert = Date.now();
-      log('맵에 들어올 때 이미 있던 룬이라 알리지 않았어요');
-    } else if (rs.hits >= rr.confirm && !rs.active) {
-      rs.active = true;
-      rs.quiet = false;
+      rs.quiet = !!(arrive > 0 && mm.map.leftAt && Date.now() - mm.map.leftAt < arrive);
       const snapBlobs = passed.map((b) => ({ ...b }));
       const snapCands = blobMeta(rs.cands);
       const sample = () => saveSample('minimap', 'rune_detected', minimapBlob(ctx.img), { mapHash: ctx.hash, roi: ctx.roi, blobs: blobMeta(snapBlobs), cands: snapCands, color: rr.color, tol: rr.tol, match: rr.match });
