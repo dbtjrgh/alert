@@ -918,6 +918,35 @@
     return d;
   }
 
+  // 노트북 원본 미니맵의 룬 아이콘 테두리 검사 (12-10 사용자 노트북 실기: "처음 룬 발견할 땐 안 울리고 알탭하고 다시 보면 울림")
+  // 반투명 미니맵 뒤로 데미지 숫자가 비치면 룬 안쪽 보라색이 정한 색 ±18 을 벗어나 '후보 0'이 돼요 (저장 사진 12-10 20:40:58·20:42:59).
+  // 그래도 아이콘의 검은 테두리(중심에서 칸 거리 4, 초록 0~2)와 흰 테두리(거리 5, 세 색 모두 174 넘음)는 그대로였어요.
+  // → 중심 ±1 칸에서 검은 테두리 16칸 중 14, 흰 테두리 20칸 중 16, 안쪽(거리 2 이내) 13칸 중 11칸이 보라면 룬으로 봐요
+  function nbRing(img, b) {
+    const { width: w, height: h, data: d } = img;
+    let best = 0;
+    for (let oy = -1; oy <= 1; oy++) {
+      for (let ox = -1; ox <= 1; ox++) {
+        const cx = Math.round(b.cx) + ox, cy = Math.round(b.cy) + oy;
+        if (cx < 5 || cy < 5 || cx > w - 6 || cy > h - 6) continue;
+        let dark = 0, white = 0, core = 0;
+        for (let dy = -5; dy <= 5; dy++) {
+          for (let dx = -5; dx <= 5; dx++) {
+            const m = Math.abs(dx) + Math.abs(dy);
+            if (m === 3 || m > 5) continue;
+            const j = ((cy + dy) * w + cx + dx) * 4, R = d[j], G = d[j + 1], B = d[j + 2];
+            if (m === 4) { if (G <= 15 && R <= 80 && B <= 80) dark++; }
+            else if (m === 5) { if (R >= 150 && G >= 150 && B >= 150) white++; }
+            else if (R > G + 25 && B > G + 20 && R > 120) core++;
+          }
+        }
+        const ok = dark >= 14 && white >= 16 && core >= 11;
+        const sc = ok ? (dark / 16 + white / 20 + core / 13) / 3 : 0;
+        if (sc > best) best = sc;
+      }
+    }
+    return best;
+  }
   function findBlobs(img, rule) {
     const { width: w, height: h, data } = img;
     const n = w * h;
@@ -929,6 +958,13 @@
       for (let i = 0, j = 0; i < n; i++, j += 4) {
         const R = data[j], G = data[j + 1], B = data[j + 2];
         if (R > 125 && B > 130 && Math.min(R, B) > G + 27 && Math.abs(R - B) < 95) mask[i] = 1;
+      }
+    } else if (rule.match === 'nbloose') {
+      // 노트북 원본 미니맵용 느슨한 보라 (후보만 넓게 모으고, 진짜 룬인지는 nbRing 테두리 검사로 정해요)
+      // 데미지 숫자가 비친 룬 안쪽 색 174,138,164·183,144,177·193,140,192 (파랑이 빨강보다 작아지기도 해요)
+      for (let i = 0, j = 0; i < n; i++, j += 4) {
+        const R = data[j], G = data[j + 1], B = data[j + 2];
+        if (R > 120 && B > 120 && G > 60 && Math.min(R, B) > G + 20 && Math.abs(R - B) < 70) mask[i] = 1;
       }
     } else if (rule.match === 'stream') {
       // PC(디스코드 방송) 전용 (사용자 12-08 "룬 알림 옛날엔 잘 잡았는데"): 720p 방송·압축을 거치면 작은 룬 아이콘 색이
@@ -1611,6 +1647,14 @@
       // 방송은 아이콘이 번져서 덩어리가 커져요 → 15칸보다 작은 점(방송 잡티)은 빼요 (합성 룬 64칸, 오알림 5·9칸)
       const rx = mmStream() && rr.match === 'color' ? { ...rr, match: 'stream', minArea: Math.max(rr.minArea || 0, 15) } : rr;
       rs.cands = findBlobs(img, rx);
+      // 노트북 원본: 정한 색으로 못 잡은 자리에 룬 아이콘 테두리가 있으면 후보에 더해요 (nbRing 설명 참고, 예전에 잡히던 룬은 그대로)
+      if (!mmStream() && rr.match === 'color') {
+        for (const b of findBlobs(img, { ...rr, match: 'nbloose', minArea: 6, maxArea: 40 })) {
+          const bw = b.x1 - b.x0 + 1, bh = b.y1 - b.y0 + 1;
+          if (bw > 9 || bh > 9 || rs.cands.some((c) => Math.abs(c.cx - b.cx) < 5 && Math.abs(c.cy - b.cy) < 5)) continue;
+          if ((b.ring = nbRing(img, b)) > 0) rs.cands.push(b);
+        }
+      }
       // 방송 화면에서는 배운 룬 아이콘 그림(PC 기본 설정에 든 11×10 = 노트북 원본에서 배운 것)과 맞춰 보지 않아요.
       // 사용자 12-08 실기: 미니맵에 룬 후보는 잡히는데 '통과 0' — 방송은 번지고 흐려서 그림과 안 맞았어요.
       // (26차 시험은 그림 없이 해서 이걸 놓쳤어요. 방송 색 기준·15칸·오알림 0장 시험은 그림 없이 한 것이라 그 조건과 같아져요)
@@ -1619,7 +1663,7 @@
       // 후보가 잡힌 건 그 진짜 룬 2장뿐이라 색·크기·연속 확인만으로 충분해요. 설정의 '아이콘 모양으로도 거르기'(iconGate)로 다시 켤 수 있어요
       const useIcon = runeIcon && rx.match !== 'stream' && rr.iconGate === true;
       const pre = rs.cands.filter((b) => !isIgnored(b)
-        && (!rr.shape || (b.shape = diamondScore(img, b, rr)) >= 0.7)
+        && (!rr.shape || b.ring || (b.shape = diamondScore(img, b, rr)) >= 0.7)
         // 그림 대조를 안 할 땐 점수는 기록만 하고 거르지 않아요 (예전엔 0 미만이면 떨어졌어요 — 반투명 미니맵에선 음수도 나와요)
         && ((b.ncc = verifyIcon(b)) >= rr.verify || !useIcon));
       const ctx = { img, hash: mm.hash, roi: { x: r.x, y: r.y, w: r.w, h: r.h } };
@@ -4470,5 +4514,5 @@ body.rune #fr{animation-name:fr}
   boot();
 
   // 헤드리스 테스트용으로만 상태를 살짝 보여 줘요.
-  window.__ma = { get state() { return { src: { mode: src.mode, w: src.w, h: src.h }, yolo: { ready: yolo.ready, error: yolo.error, last: yolo.last, active: yolo.active, extraReady: yolo2.ready }, alert: cur && { kind: cur.kind, msg: cur.msg }, janus: { text: jn.text, sec: jn.sec, endAt: jn.endAt, alerted: jn.alerted }, exp: { pct: xp.pct, text: xp.text, n: xp.series.length, level: xp.level }, runeCnn: { ready: runeCnn.ready }, rune: { active: mm.rune.active, passed: mm.rune.passed.length, cands: mm.rune.cands.length, ncc: mm.rune.cands.map((b) => (b.ncc == null ? null : Math.round(b.ncc * 100) / 100)), icon: !!runeIcon } }; }, expStats: () => expStats(Date.now()), glyphs: () => glyphs };
+  window.__ma = { get state() { return { src: { mode: src.mode, w: src.w, h: src.h }, yolo: { ready: yolo.ready, error: yolo.error, last: yolo.last, active: yolo.active, extraReady: yolo2.ready }, alert: cur && { kind: cur.kind, msg: cur.msg }, janus: { text: jn.text, sec: jn.sec, endAt: jn.endAt, alerted: jn.alerted }, exp: { pct: xp.pct, text: xp.text, n: xp.series.length, level: xp.level }, runeCnn: { ready: runeCnn.ready }, rune: { active: mm.rune.active, passed: mm.rune.passed.length, cands: mm.rune.cands.length, ncc: mm.rune.cands.map((b) => (b.ncc == null ? null : Math.round(b.ncc * 100) / 100)), icon: !!runeIcon, cd: mm.rune.cands.map((b) => [b.area, b.x1 - b.x0 + 1, b.y1 - b.y0 + 1, b.ring ? Math.round(b.ring * 100) / 100 : null, Math.round(b.cx), Math.round(b.cy)]) } }; }, expStats: () => expStats(Date.now()), glyphs: () => glyphs };
 })();
