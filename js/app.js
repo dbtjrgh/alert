@@ -661,7 +661,7 @@
   // 보내는 건 이 크롬 페이지가 인터넷으로 보내는 것뿐이에요 (게임 PC 에 다른 프로그램이 생기지 않아요). 친구 코드가 맞아야 받아 줘요.
   // Claude 가 tools\pull_data.ps1 로 가져가서 아는 화면 등록·모델 학습에 써요. 알림의 맞아요/오알림도 짧게 따라 보내요.
   const SHARE_LABELS = new Set(['lie_detected', 'odd_screen']);
-  const SHARE = { GAP: 4000, MAXQ: 10, LONG: 640, Q: 0.85, WARNGAP: 600000 };
+  const SHARE = { GAP: 4000, MAXQ: 16, LONG: 640, Q: 0.85, WARNGAP: 600000 };
   const share = { q: [], busy: false, last: 0, sent: new Map(), warnAt: 0, ok: 0, fail: 0, lastErr: '' };
   const shareUid = (() => {
     let u = store.get('ma.uid', '');
@@ -4152,6 +4152,74 @@ body.rune #fr{animation-name:fr}
   }
   const blobB64 = (blob) => new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).split(',')[1] || ''); r.onerror = rej; r.readAsDataURL(blob); });
 
+  // ───────────── 거탐 수동 등록 (사용자 12-11: "거탐 수동으로 내가 발견하고 등록해야 할 때마다 누르기 쉽도록 위에 잘보이게 버튼 하나 … 너가 데이터 쌓는식으로") ─────────────
+  // 누를 때쯤엔 거탐 창이 이미 사라졌을 수 있어서, 최근 1분 화면을 3초마다 800폭 jpg 로 메모리에만 들고 있어요 (약 1MB, 저장·전송 없음).
+  // 버튼을 누르면 지금 화면(원래 크기)은 이 크롬에 lie_missed 로, 최근 1분은 lie_missed_pre(meta.manual) 로 남기고,
+  // 친구 코드가 있으면 모으는 곳으로 보내요 (label lie_manual, 30만 자씩 묶음 → Claude 가 pull_data 로 가져가 거탐 창을 찾아 학습).
+  // 게임엔 아무것도 안 해요. 이 크롬 페이지가 이미 공유 중인 화면을 저장·전송하는 것뿐이에요.
+  const MR = { EVERY: 3000, KEEP: 20, W: 800, Q: 0.75, PACK: 300000, GAP: 10000 };
+  const mr = { ring: [], last: 0, cv: null, cx: null, at: 0, busy: false };
+  function manualSmall() {
+    const w = MR.W, h = Math.round(MR.W * src.h / src.w);
+    if (!mr.cv) { mr.cv = document.createElement('canvas'); mr.cx = mr.cv.getContext('2d'); }
+    if (mr.cv.width !== w || mr.cv.height !== h) { mr.cv.width = w; mr.cv.height = h; }
+    mr.cx.imageSmoothingQuality = 'high';
+    mr.cx.drawImage(fc, 0, 0, w, h);
+    return canvasToBlob(mr.cv, 'image/jpeg', MR.Q); // toBlob 은 부르는 순간의 그림을 복사해요
+  }
+  function manualTick(now) {
+    if (src.mode !== 'share' || !src.w || mr.busy || now - mr.last < MR.EVERY) return;
+    mr.last = now;
+    let p; try { p = manualSmall(); } catch (e) { return; }
+    p.then((b) => { if (!b) return; mr.ring.push({ t: now, blob: b }); while (mr.ring.length > MR.KEEP) mr.ring.shift(); });
+  }
+  function flashBtn(b, txt) {
+    if (!b) return;
+    if (!b.dataset.t) b.dataset.t = b.textContent;
+    b.textContent = txt;
+    clearTimeout(b._ft);
+    b._ft = setTimeout(() => { b.textContent = b.dataset.t; }, 3000);
+  }
+  async function manualLie() {
+    const btn = $('btnManualLie'), now = Date.now();
+    if (src.mode !== 'share' || !src.w) { log('거탐 등록: 화면 공유 중이 아니라 남길 화면이 없어요', 'warn'); flashBtn(btn, '화면 공유 먼저'); return; }
+    if (mr.busy || now - mr.at < MR.GAP) { log('거탐 등록: 방금 눌렀어요 (한 거탐에 한 번이면 돼요)', 'warn'); flashBtn(btn, '✓ 이미 등록됨'); return; }
+    mr.busy = true; mr.at = now;
+    playSound('soft');
+    flashBtn(btn, '등록 중…');
+    const grp = 'm' + now.toString(36);
+    try {
+      const fullP = frameBlob(), curP = manualSmall(); // 지금 화면부터 잡아요
+      const pre = mr.ring.filter((f) => now - f.t <= MR.KEEP * MR.EVERY + 1500);
+      const full = await fullP, cur = await curP;
+      const meta0 = { manual: true, grp, w: src.w, h: src.h, best: yolo.last ? yolo.last.best : null };
+      if (full) await DB.add({ ts: now, kind: 'frame', label: 'lie_missed', mime: full.type, blob: full, meta: { ...meta0, before: 0 } });
+      for (const f of pre) await DB.add({ ts: f.t, kind: 'frame', label: 'lie_missed_pre', mime: 'image/jpeg', blob: f.blob, meta: { ...meta0, before: now - f.t } });
+      refreshCountsSoon();
+      saveShotFile('missed');
+      let sent = 0;
+      if (shareOn()) {
+        const list = [...pre, ...(cur ? [{ t: now, blob: cur }] : [])];
+        let frames = [], ts = [], size = 0, part = 0;
+        const flush = () => {
+          if (!frames.length) return;
+          sharePush({ v: 1, app: 'alert', kind: 'manual', label: 'lie_manual', uid: shareUid, sid: grp, part, ts: Date.now(), res: [src.w, src.h], surface: crop.rect ? 'tab-crop' : (src.kind || 'screen'), frames, meta: { grp, press: now, t: ts, every: MR.EVERY, best: meta0.best } });
+          part++; frames = []; ts = []; size = 0;
+        };
+        for (const f of list) {
+          const b = await blobB64(f.blob);
+          if (size + b.length > MR.PACK) flush();
+          frames.push(b); ts.push(f.t - now); size += b.length; sent++;
+        }
+        flush();
+      }
+      const secs = pre.length ? Math.round((now - pre[0].t) / 1000) : 0;
+      log(`거탐 등록: 지금 화면 + 최근 ${secs}초 화면 ${pre.length}장을 남겼어요${shareOn() ? ` · 모으는 곳으로 ${sent}장 보내는 중` : ' (친구 코드가 없어서 이 크롬에만)'}`, 'ok');
+      flashBtn(btn, '✓ 등록됨');
+    } catch (e) { log(`거탐 등록 실패: ${e && e.message}`, 'warn'); flashBtn(btn, '등록 실패'); } finally { mr.busy = false; }
+  }
+  window.__maManual = () => ({ ring: mr.ring.length, at: mr.at, q: share.q.length, kinds: share.q.map((p) => [p.kind, p.frames ? p.frames.length : 0, JSON.stringify(p).length]) });
+
   // ───────────────────────── 틱 루프 ─────────────────────────
   const tk = { lastPreview: 0, lastCollect: 0 };
   function onTick() {
@@ -4177,6 +4245,7 @@ body.rune #fr{animation-name:fr}
         }
         checkOdd(now);
         truthTick(now);
+        manualTick(now);
       }
       tickTimers(now);
       tickJanus(now);
@@ -4394,7 +4463,8 @@ body.rune #fr{animation-name:fr}
       log('거탐 모델 업데이트를 확인하고 있어요');
       for (const ms of [4000, 12000, 30000, 90000]) setTimeout(() => pollUpdate(Date.now(), true), ms);
     };
-    // '거탐/룬을 놓쳤어요' 수동 버튼은 뺐어요 (사용자 11-29: 수동 버튼은 불안, 처음 보는 화면 자동 저장으로 대신)
+    // '거탐/룬을 놓쳤어요' 수동 버튼은 11-29 에 뺐다가(사용자: 불안), 12-11 사용자 요청으로 '거탐 수동 등록'만 맨 위에 다시 넣었어요
+    $('btnManualLie').onclick = () => manualLie();
 
     $('btnAddTimer').onclick = () => {
       S.timers.push({ id: `t${Date.now()}`, name: `타이머 ${S.timers.length + 1}`, minutes: 30, repeat: false, warn: true });

@@ -109,6 +109,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 <body>
 <header>
   <h1>사냥 알리미</h1>
+  <button id="btnManualLie" class="primary" style="background:#ff5a36;border-color:#ff5a36;color:#fff;font-size:1.05em;padding:6px 14px" title="게임에서 거탐을 직접 봤는데 알리미가 안 울렸을 때 눌러요. 지금 화면과 최근 1분 화면을 거탐 학습 데이터로 남기고 모으는 곳으로 보내요 (게임엔 아무것도 안 해요)">거탐 수동 등록</button>
   <span id="shareState">화면 공유 안 함</span>
   <span class="sp"></span>
   <button id="btnShare" class="primary" title="크롬 화면 공유. 기본은 전체 화면">화면 공유 시작</button>
@@ -323,7 +324,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div id="knownState" class="stat"></div>
         <div class="card">
           <h4>모으는 곳으로 보내기</h4>
-          <div class="row"><label>보내기</label><input type="checkbox" data-bind="collect.share.enabled"><span class="hint">거탐 알림·처음 보는 화면이 저장될 때 <b>그 창 부분만</b> 잘라서 보내요 (전체 화면은 안 보내요). 모인 걸로 Claude 가 새 거탐을 배우면 모두의 알리미가 똑똑해져요</span></div>
+          <div class="row"><label>보내기</label><input type="checkbox" data-bind="collect.share.enabled"><span class="hint">거탐 알림·처음 보는 화면이 저장될 때 <b>그 창 부분만</b> 잘라서 보내요. 진실의 방으로 옮겨졌을 때와 맨 위 [거탐 수동 등록]을 눌렀을 때만 화면 전체를 작게 보내요. 모인 걸로 Claude 가 새 거탐을 배우면 모두의 알리미가 똑똑해져요</span></div>
           <div class="row"><label>친구 코드</label><input type="text" data-bind="collect.share.code" placeholder="xxxx-xxxx-xxxx" spellcheck="false" autocomplete="off" style="width:11em"><button class="small" id="btnShareTest">연결 시험</button></div>
           <div class="row"><span class="lbl">상태</span><span id="shareStat" class="stat"></span></div>
         </div>
@@ -344,6 +345,6 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 <footer>개인용 비공식 도구예요. 화면을 이 브라우저 안에서만 분석하고, 게임에 입력이나 클릭은 하지 않아요. 거탐은 알림이 오면 직접 풀어야 해요.</footer>
 
 <script src="js/glyph-ocr.js"></script>
-<script src="js/app.js?v=20261211024502"></script>
+<script src="js/app.js?v=20261211163528"></script>
 </body>
 </html>
