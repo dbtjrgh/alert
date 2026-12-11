@@ -1632,6 +1632,14 @@
 
   function scanMinimap() {
     autoMinimap();
+    // PC(디스코드 탭·창 공유)에서 방송 자리를 아직 못 찾았으면 미니맵을 안 봐요. 미니맵 자리는 방송 화면 기준이라 방송이 없으면
+    // 디스코드 화면의 엉뚱한 곳을 봐요 (사용자 12-11 PC 시험: 방송을 안 띄운 디스코드 메뉴 아이콘을 '룬 있음'으로 알림).
+    // 방송을 찾으면 resetDetectors 뒤 처음부터 다시 봐요. 노트북(전체 화면 공유)은 cropWanted() 가 false 라 안 바뀌어요
+    if (cropWanted() && !crop.rect && !crop.full) {
+      if (!mm.noStream) { mm.noStream = true; resetMinimap(); mm.rune.seen = []; }
+      return;
+    }
+    mm.noStream = false;
     const r = getRoi(S.minimap, '미니맵 영역');
     mm.roi = r;
     if (!r) return;
