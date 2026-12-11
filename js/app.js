@@ -3465,7 +3465,10 @@ body.rune #fr{animation-name:fr}
     body.mini .g{display:none}
     body.mini #a,body.mini #a.none,body.mini #a.warn{padding:3px 6px;font-size:clamp(13px,min(26vh,7vw),40px);text-align:center}
     body.mini #a.none{color:#3ecf8e;font-weight:700}
-    body.mini.flash-lie #a,body.mini.flash-rune #a{font-size:min(62vh,19vw);padding:0 4px;border:none;background:transparent;text-shadow:0 0 6px #000,0 0 2px #000}`;
+    body.mini.flash-lie #a,body.mini.flash-rune #a{font-size:min(62vh,19vw);padding:0 4px;border:none;background:transparent;text-shadow:0 0 6px #000,0 0 2px #000}
+    #m{flex:none;padding:5px 10px;border-radius:7px;border:1px solid #ff5a36;background:#ff5a36;color:#fff;font:700 13px "Malgun Gothic",system-ui,sans-serif;cursor:pointer;white-space:nowrap}
+    body.mini #m{padding:3px 6px;font-size:12px}
+    body.flash-lie #m,body.flash-rune #m{display:none}`;
   // 크롬(158, 노트북 시험 12-08)은 막대를 요청한 크기 대신 알리미 창 크기·자리로 열고, 여는 클릭을 다 써 버려서
   // 바로 줄이면 "resizeTo() requires user activation" 으로 막혀요 → 다음 클릭(막대나 알리미 창)에서 막대 크기로 줄여요.
   // 사용자가 직접 늘려 둔 막대는 그대로 (막대 높이의 2배를 넘을 때만)
@@ -3509,8 +3512,9 @@ body.rune #fr{animation-name:fr}
     const style = d.createElement('style');
     style.textContent = PIP_CSS;
     d.head.appendChild(style);
-    d.body.innerHTML = `<div class="g">${Object.keys(CHIP_IDS).map((k) => `<div class="chip idle" data-c="${k}"><div class="k">${CHIP_NAMES[k]}</div><div class="v">-</div></div>`).join('')}</div><div id="a" class="none">알림 없음</div>`;
+    d.body.innerHTML = `<div class="g">${Object.keys(CHIP_IDS).map((k) => `<div class="chip idle" data-c="${k}"><div class="k">${CHIP_NAMES[k]}</div><div class="v">-</div></div>`).join('')}</div><div id="a" class="none">알림 없음</div><button id="m" title="거탐을 직접 봤는데 안 울렸을 때 (사용자 12-11 막대에도)">거탐 등록</button>`;
     d.getElementById('a').addEventListener('click', () => ackAlert());
+    d.getElementById('m').addEventListener('click', (e) => { e.stopPropagation(); manualLie(); });
     d.body.addEventListener('click', () => { if (cur) ackAlert(); });
     w.addEventListener('pagehide', () => { if (pipWin === w) pipWin = null; });
     pipWin = w;
@@ -4181,12 +4185,16 @@ body.rune #fr{animation-name:fr}
     b._ft = setTimeout(() => { b.textContent = b.dataset.t; }, 3000);
   }
   async function manualLie() {
-    const btn = $('btnManualLie'), now = Date.now();
-    if (src.mode !== 'share' || !src.w) { log('거탐 등록: 화면 공유 중이 아니라 남길 화면이 없어요', 'warn'); flashBtn(btn, '화면 공유 먼저'); return; }
-    if (mr.busy || now - mr.at < MR.GAP) { log('거탐 등록: 방금 눌렀어요 (한 거탐에 한 번이면 돼요)', 'warn'); flashBtn(btn, '✓ 이미 등록됨'); return; }
+    const now = Date.now();
+    const fb = (t) => { // 페이지 버튼과 알림 막대 버튼 둘 다 글자로 알려요
+      flashBtn($('btnManualLie'), t);
+      try { if (pipWin && !pipWin.closed) flashBtn(pipWin.document.getElementById('m'), t); } catch (e) { /* 막대가 닫혔으면 무시 */ }
+    };
+    if (src.mode !== 'share' || !src.w) { log('거탐 등록: 화면 공유 중이 아니라 남길 화면이 없어요', 'warn'); fb('공유 먼저'); return; }
+    if (mr.busy || now - mr.at < MR.GAP) { log('거탐 등록: 방금 눌렀어요 (한 거탐에 한 번이면 돼요)', 'warn'); fb('✓ 이미 됨'); return; }
     mr.busy = true; mr.at = now;
     playSound('soft');
-    flashBtn(btn, '등록 중…');
+    fb('등록 중…');
     const grp = 'm' + now.toString(36);
     try {
       const fullP = frameBlob(), curP = manualSmall(); // 지금 화면부터 잡아요
@@ -4215,8 +4223,8 @@ body.rune #fr{animation-name:fr}
       }
       const secs = pre.length ? Math.round((now - pre[0].t) / 1000) : 0;
       log(`거탐 등록: 지금 화면 + 최근 ${secs}초 화면 ${pre.length}장을 남겼어요${shareOn() ? ` · 모으는 곳으로 ${sent}장 보내는 중` : ' (친구 코드가 없어서 이 크롬에만)'}`, 'ok');
-      flashBtn(btn, '✓ 등록됨');
-    } catch (e) { log(`거탐 등록 실패: ${e && e.message}`, 'warn'); flashBtn(btn, '등록 실패'); } finally { mr.busy = false; }
+      fb('✓ 등록됨');
+    } catch (e) { log(`거탐 등록 실패: ${e && e.message}`, 'warn'); fb('등록 실패'); } finally { mr.busy = false; }
   }
   window.__maManual = () => ({ ring: mr.ring.length, at: mr.at, q: share.q.length, kinds: share.q.map((p) => [p.kind, p.frames ? p.frames.length : 0, JSON.stringify(p).length]) });
 
