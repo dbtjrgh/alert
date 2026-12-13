@@ -1812,6 +1812,7 @@
     hits: 0, low: 0, active: false, last: null, lastUncertain: 0, pending: null,
     hitAt: 0, tracks: [], shot: document.createElement('canvas'), // shot = AI 에 보낸 바로 그 화면
     earlyAt: 0, earlyN: 0, // 먼저 '띵' 을 마지막으로 낸 때, 낸 횟수
+    vi: 0, nv: 1, stick: -1, stickMiss: 0, vb: [], // PC 번갈아 보기: 다음 차례, 나눈 수, 이어서 볼 쪽(-1 = 없음), 쪽마다 마지막 결과
   };
   // 어떤 모델을 쓸지 정해요 (models/models.json 기준).
   // 기본 자리: 고른 모델 → 우리 모델(lie_n_int8) → 원래 기본 모델(lie_int8) → 없으면 새 유형 모델이 기본 자리를 맡아요.
@@ -1976,7 +1977,14 @@
   }
   function runLie() {
     const r = getRoi(S.lie, '거탐 감시 영역') || { x: 0, y: 0, w: src.w, h: src.h };
-    const views = lieViews(r).map((vr) => {
+    const both = S.lie.extra && yolo2.ready;
+    // PC(전체 + 조각들)는 한꺼번에 다 보고 답하면 3초 넘게 걸려서, 한 번에 하나씩 번갈아 보고 바로 답해요 (12-14 거탐 더 빨리).
+    // 거탐 같은 게 보인 쪽(stick)은 이어서 다시 봐서 확인도 빨라요. 한 바퀴 도는 시간과 CPU 는 예전과 같아요
+    const all = lieViews(r), one = all.length > 1 && !both;
+    const vi = !one ? 0 : yolo.stick >= 0 && yolo.stick < all.length ? yolo.stick : yolo.vi % all.length;
+    if (one) yolo.vi = vi + 1;
+    yolo.nv = one ? all.length : 1;
+    const views = (one ? [all[vi]] : all).map((vr) => {
       const scale = Math.min(1, S.lie.size / Math.max(vr.w, vr.h));
       const dw = Math.max(1, Math.round(vr.w * scale)), dh = Math.max(1, Math.round(vr.h * scale));
       const W = Math.ceil(dw / 32) * 32, H = Math.ceil(dh / 32) * 32;
@@ -1991,11 +1999,10 @@
     // (12-12 08:53 설정 창을 0.92 로 봤는데, 거를 땐 창이 이미 닫혀서 '가방·스킬 같은 창' 거르기를 빠져나갔어요)
     if (yolo.shot.width !== src.w || yolo.shot.height !== src.h) { yolo.shot.width = src.w; yolo.shot.height = src.h; }
     yolo.shot.getContext('2d', { willReadFrequently: true }).drawImage(fc, 0, 0);
-    const both = S.lie.extra && yolo2.ready;
     yolo.busy = true;
     yolo.busyAt = Date.now();
     yolo.seq++;
-    yolo.pending = { seq: yolo.seq, r: v0.r, scale: v0.scale, W: v0.W, H: v0.H, views: views.map(({ r: vr, scale, W, H }) => ({ r: vr, scale, W, H })), at: Date.now(), need: both ? 2 : 1, res: [] };
+    yolo.pending = { seq: yolo.seq, nv: all.length, one, vi, r: v0.r, scale: v0.scale, W: v0.W, H: v0.H, views: views.map(({ r: vr, scale, W, H }) => ({ r: vr, scale, W, H })), at: Date.now(), need: both ? 2 : 1, res: [] };
     if (both) {
       const copy = v0.data.slice(0);
       yolo2.worker.postMessage({ type: 'run', seq: yolo.seq, w: v0.W, h: v0.H, data: copy, thr: 0.15 }, [copy]);
@@ -2056,7 +2063,9 @@
   // 진짜 거탐 창(LIE DETECTOR)은 짙은 남색·청록 바탕이라 밝은 무채색이 거의 없어요. 사냥 중에도 늘 적용해요
   // 실측(48×48): 오알림 인벤·스킬 창 0.62~0.80(5건)·0.31~0.35(7건), 진짜 거탐 클릭형·비올레타·예전 유형 0~0.09,
   // 진짜 도형 예고 창 0.27~0.28(밝은 창이라 높음!) → 기준 0.5. 0.31~0.35 쪽은 모양(LIE_TALL_NEW 1.0)으로 빼요
-  const PANEL = { LO: 200, SPREAD: 22, FRAC: 0.5 };
+  // NEW: 새 유형으로 애매하게(0.75 미만) 잡힌 흰 대화창도 빼요 (12-14 사냥: 'VIP 부스터' 운영자 대화창 0.46~0.54점, 밝은 칸 0.39.
+  // 진짜 도형·비올레타 사진은 모두 0.96점 이상, 밝은 칸 0.30 이하였어요). 점수가 높으면 그대로 알려요
+  const PANEL = { LO: 200, SPREAD: 22, FRAC: 0.5, NEW: 0.35 };
   const panelFrac = (d, cv) => grayFrac(d.x, d.y, d.w, d.h, PANEL.LO, PANEL.SPREAD, cv);
   window.__maPanel = (b) => panelFrac(b);
   const DOC = { IN: 0.6, RING: 0.6 };
@@ -2073,7 +2082,9 @@
   // - 같은 자리(겹침 0.3)에서 need 번, 처음과 끝이 MS 넘게 떨어져야 해요. 잠깐 가려지는 건 한 번까지 봐줘요(LOST).
   // - 거탐이 움직이는 경우 대비: 자리와 상관없이 계속 연속으로 ANY 넘게 잡히면 그것도 알려요.
   const STAY = { GAP: 1000, IOU: 0.3, LOW: 0.6, MS: 2800, LOST: 2, ANY: 5000 };
-  function lieStay(dets, thr, at, need) {
+  // PC(조각 보기)는 한 번 보는 데 오래 걸려서 조금 짧게: 점수가 높으면 1초, 아니면 2.4초 넘게 같은 자리 (예전: 높으면 한 번만 보고 바로, 아니면 3.7초 사이 두 번)
+  const STAY_PC = { NEED: 2, HIGH: 1000, MS: 2400 };
+  function lieStay(dets, thr, at, need, ms = STAY.MS) {
     const T = yolo.tracks;
     for (const t of T) t.seen = false;
     for (const d of dets.slice().sort((a, b) => b.score - a.score)) {
@@ -2084,7 +2095,7 @@
       else if (d.score >= thr) T.push({ box, n: 1, t0: at, t1: at, miss: 0, seen: true });
     }
     for (let i = T.length - 1; i >= 0; i--) if (!T[i].seen && ++T[i].miss >= STAY.LOST) T.splice(i, 1);
-    return T.some((t) => t.t1 === at && t.n >= need && t.t1 - t.t0 >= STAY.MS)
+    return T.some((t) => t.t1 === at && t.n >= need && t.t1 - t.t0 >= ms)
       || (yolo.hits >= need + 2 && at - yolo.hitAt >= STAY.ANY);
   }
   // 먼저 '띵' (사용자 12-13 "룬처럼 나오자마자 1초만에 감지되는 수준"): 거탐 같은 게 처음 보이면, 위의 확인이 끝나기 전에 짧은 소리만 한 번.
@@ -2131,7 +2142,7 @@
       dets.sort((a, b) => b.score - a.score);
       for (let i = dets.length - 1; i > 0; i--) if (dets.slice(0, i).some((k) => k.m === dets[i].m && nIou(k, dets[i]) >= 0.5)) dets.splice(i, 1);
     }
-    const nView = p.views ? p.views.length - 1 : 0;
+    const nView = (p.nv || 1) - 1; // 0 = 전체 보기만(노트북), 2 = 전체 + 조각 2개(PC)
     // 거탐 창 모양이 아닌 상자는 빼요 (lieShapeBad: 세로로 긴 창 = 가방·몬스터 컬렉션, 납작한 것 = 하늘·채팅창,
     // 화면 가장자리에 붙은 것). 실제 거탐 창 상자는 세로/가로 0.73~1.08 이고 늘 화면 안쪽이었어요.
     const rawDets = dets.map((d) => ({ ...d }));
@@ -2171,7 +2182,7 @@
     }
     // 밝은 회색 칸이 많은 게임 UI 창(인벤토리·스킬)의 상자는 빼요 — 늘
     let panel = 0;
-    for (let i = dets.length - 1; i >= 0; i--) { const pf = panelFrac(dets[i], yolo.shot); dets[i].panel = +pf.toFixed(2); if (pf >= PANEL.FRAC) { dets.splice(i, 1); panel++; } }
+    for (let i = dets.length - 1; i >= 0; i--) { const pf = panelFrac(dets[i], yolo.shot); dets[i].panel = +pf.toFixed(2); if (pf >= PANEL.FRAC || (pf >= PANEL.NEW && dets[i].m === 'new' && dets[i].score < Math.min(0.95, S.lie.threshold + 0.3))) { dets.splice(i, 1); panel++; } }
     if (panel) {
       best = dets.reduce((a, d) => Math.max(a, d.score), 0);
       if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
@@ -2185,23 +2196,33 @@
         if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
       }
     }
+    // 번갈아 볼 땐 마지막 한 바퀴(8초 안)를 합쳐서 남겨요 — 다른 곳(처음 보는 화면 저장, 화면 표시)이 '거탐 의심' 을 놓치지 않게
     yolo.last = { best, ms, dets, skipped, tall, self, doc, panel, at: Date.now() };
+    if (p.one) {
+      yolo.vb[p.vi] = { best, dets, at: Date.now() };
+      const round = yolo.vb.filter((v) => v && Date.now() - v.at < 8000);
+      yolo.last.best = round.reduce((a, v) => Math.max(a, v.best), 0);
+      yolo.last.dets = round.flatMap((v) => v.dets);
+    }
     yolo.raw = rawDets; // 시험용: 거르기 전 상자 (window.__maLie 로 읽음)
-    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${nView ? ` + 조각 ${nView}개` : ''}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}${self ? ` · 알리미 창 안 ${self}곳 뺌` : ''}${panel ? ` · 가방·스킬 같은 창 ${panel}곳 뺌` : ''}${doc ? ` · 흰 글자 화면 ${doc}곳 뺌` : ''}`;
+    $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${p.one ? ` · ${p.vi ? `조각 ${p.vi}/${nView}` : '전체'}` : nView ? ` + 조각 ${nView}개` : ''}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}${self ? ` · 알리미 창 안 ${self}곳 뺌` : ''}${panel ? ` · 가방·스킬 같은 창 ${panel}곳 뺌` : ''}${doc ? ` · 흰 글자 화면 ${doc}곳 뺌` : ''}`;
     if (src.mode === 'none') return;
 
     const thr = S.lie.threshold;
     if (best >= thr) { if (!yolo.hits) yolo.hitAt = p.at; yolo.hits++; } else yolo.hits = 0;
-    // 조각까지 보는 PC 는 한 번 보는 데 3초 넘게 걸려서, 더 확인하면 클릭형이 13초 만에 울렸어요(12-13 시험) → PC 는 예전 조건 그대로
-    const stay = !yolo.active && (nView ? (yolo.hits >= S.lie.confirm || best >= Math.min(0.95, thr + 0.3)) : lieStay(dets, thr, p.at, 1 + Math.max(1, Number(S.lie.confirm) || 2)));
+    // 번갈아 볼 땐 거탐 같은 게 보인 쪽을 이어서 다시 봐요. 한 번 놓친 것까지는 봐주고, 두 번 놓치면 다시 번갈아 봐요
+    if (p.one) { if (best >= thr) { yolo.stick = p.vi; yolo.stickMiss = 0; } else if (yolo.stick >= 0 && ++yolo.stickMiss >= 2) yolo.stick = -1; }
+    const stay = !yolo.active && (nView
+      ? lieStay(dets, thr, p.at, STAY_PC.NEED, best >= Math.min(0.95, thr + 0.3) ? STAY_PC.HIGH : STAY_PC.MS)
+      : lieStay(dets, thr, p.at, 1 + Math.max(1, Number(S.lie.confirm) || 2)));
     // 화면 공유를 막 시작했을 때(게임 접속·캐릭터 들어가기 직후)는 거탐 알림을 잠깐 쉬어요.
     // 접속하면 뜨는 공지·이벤트 안내 창을 새 유형이 0.92 로 잘못 본 적이 있어요(공유 시작 19초 뒤).
     // 거탐은 사냥을 해야 뜨는 거라 접속 직후엔 안 떠요. 그 사이 높은 점수 화면은 lie_uncertain 으로 저장돼요.
     const inGrace = src.mode === 'share' && src.startedAt && Date.now() - src.startedAt < LIE_GRACE_MS;
     if (inGrace && !yolo.active && best >= thr && !yolo.graceLogged) { yolo.graceLogged = true; log('화면 공유를 막 시작해서 거탐 알림은 잠깐 쉬어요 (접속 공지 창 같은 오탐 막기)'); }
     if (!inGrace) yolo.graceLogged = false;
-    // 이번에 처음 보인 후보면 확인을 기다리지 않고 먼저 '띵' (노트북 = 새 자리, PC = 첫 번째로 기준을 넘음)
-    if (!inGrace && !stay && !yolo.active && best >= thr && (nView ? yolo.hits === 1 : yolo.tracks.some((t) => t.n === 1 && t.t0 === p.at))) lieEarly(best);
+    // 이번에 새 자리에 처음 보인 후보면 확인을 기다리지 않고 먼저 '띵'
+    if (!inGrace && !stay && !yolo.active && best >= thr && yolo.tracks.some((t) => t.n === 1 && t.t0 === p.at)) lieEarly(best);
     if (!inGrace && stay) {
       yolo.active = true;
       yolo.tracks = [];
@@ -2219,7 +2240,7 @@
         const bx = dets.slice(0, 3);
         bu.list.push({ p: saveSample('frame', 'lie_detected', frameBlob(yolo.shot), { best, boxes: bx, w: src.w, h: src.h, burst: true }), boxes: bx.length });
       }
-      if (best < thr * 0.6) { if (++yolo.low >= 3) { yolo.active = false; yolo.hits = 0; yolo.low = 0; yolo.burst = null; log('거짓말 탐지기 창이 사라졌어요'); } } else yolo.low = 0;
+      if (best < thr * 0.6) { if (++yolo.low >= (p.one ? 3 * p.nv : 3)) { /* 번갈아 볼 땐 세 바퀴 */ yolo.active = false; yolo.hits = 0; yolo.low = 0; yolo.burst = null; log('거짓말 탐지기 창이 사라졌어요'); } } else yolo.low = 0;
     }
     // 애매한 화면 저장: 점수가 0.15 넘었는데 알림은 안 간 화면. 한 번 높게 튄 화면(기준 이상)은 오알림 학습에 특히 좋아서 20초 간격, 나머지는 2분 간격.
     if (S.collect.auto && src.mode === 'share' && !yolo.active && best >= 0.15) {
@@ -3780,7 +3801,7 @@ body.rune #fr{animation-name:fr}
   }
   function resetDetectors() {
     resetMinimap();
-    yolo.hits = 0; yolo.low = 0; yolo.active = false; yolo.last = null; yolo.lastRun = 0; yolo.tracks = [];
+    yolo.hits = 0; yolo.low = 0; yolo.active = false; yolo.last = null; yolo.lastRun = 0; yolo.tracks = []; yolo.stick = -1; yolo.vi = 0; yolo.vb = [];
     tplState.clear();
     jn.pending = null; jn.text = ''; jn.unknown = 0;
     xp.lastRaw = null;
@@ -4292,7 +4313,7 @@ body.rune #fr{animation-name:fr}
         if (now - mm.lastScan >= (S.scanMs || 250)) { mm.lastScan = now; if (S.minimap.roi) scanMinimap(); else autoMinimap(); }
         if (S.rules.rune.enabled && S.rules.rune.curse && now - curse.last >= CURSE.EVERY) { curse.last = now; checkCurse(now); }
         if (S.lie.enabled && S.lie.click !== false && now - clk.last >= CLICK.EVERY) { clk.last = now; checkClickLie(now); }
-        if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= (yolo.tracks.length && !yolo.active ? Math.min(STAY.GAP, S.lie.interval * 1000) : S.lie.interval * 1000)) { yolo.lastRun = now; runLie(); }
+        if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= (yolo.tracks.length && !yolo.active ? Math.min(STAY.GAP, S.lie.interval * 1000 / yolo.nv) : S.lie.interval * 1000 / yolo.nv)) { yolo.lastRun = now; runLie(); }
         // 워커가 응답 없이 오래 걸리면 풀어 줘요
         if (yolo.busy && now - (yolo.busyAt || 0) > 15000) yolo.busy = false;
         if (match.busy && now - (match.busyAt || 0) > 20000) match.busy = false;
