@@ -59,8 +59,8 @@
       rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20, curse: true, iconGate: false },
       user: { enabled: false, color: [255, 0, 0], tol: 40, minArea: 2, maxArea: 60, confirm: 2, clear: 12 },
     },
-    // click: 클릭형 거탐의 기운 금색 글씨로도 알리기 (12-10)
-    lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true, click: true },
+    // click: 클릭형 거탐의 기운 금색 글씨로도 알리기 (12-10). early: 처음 보이면 먼저 '띵' (12-13)
+    lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true, click: true, early: true },
     janus: { enabled: false, roi: null, ref: null, lead: 10 },
     exp: { enabled: false, mode: 'bar', roi: null, ref: null, everySec: 5 },
     alerts: {
@@ -1811,6 +1811,7 @@
     worker: null, ready: false, busy: false, error: null, seq: 0, lastRun: 0,
     hits: 0, low: 0, active: false, last: null, lastUncertain: 0, pending: null,
     hitAt: 0, tracks: [], shot: document.createElement('canvas'), // shot = AI 에 보낸 바로 그 화면
+    earlyAt: 0, earlyN: 0, // 먼저 '띵' 을 마지막으로 낸 때, 낸 횟수
   };
   // 어떤 모델을 쓸지 정해요 (models/models.json 기준).
   // 기본 자리: 고른 모델 → 우리 모델(lie_n_int8) → 원래 기본 모델(lie_int8) → 없으면 새 유형 모델이 기본 자리를 맡아요.
@@ -2022,7 +2023,7 @@
     return d.x <= e || d.y <= e || d.x + d.w >= src.w - e || d.y + d.h >= src.h - e;
   }
   // 시험·점검용(읽기만): 마지막 거탐 검사 결과와 거르기 전 상자
-  window.__maLie = () => ({ last: yolo.last, raw: yolo.raw });
+  window.__maLie = () => ({ last: yolo.last, raw: yolo.raw, early: yolo.earlyN });
   // 전체 화면 공유에서 알리미 창이 화면의 어디에 있는지 (화면 픽셀 → 받은 화면 픽셀). 알리미 창이 포커스일 때만 돌려줘요
   function selfRectInFrame() {
     if (crop.rect || src.kind === 'cam' || !src.w || !src.h || !document.hasFocus()) return null;
@@ -2085,6 +2086,18 @@
     for (let i = T.length - 1; i >= 0; i--) if (!T[i].seen && ++T[i].miss >= STAY.LOST) T.splice(i, 1);
     return T.some((t) => t.t1 === at && t.n >= need && t.t1 - t.t0 >= STAY.MS)
       || (yolo.hits >= need + 2 && at - yolo.hitAt >= STAY.ANY);
+  }
+  // 먼저 '띵' (사용자 12-13 "룬처럼 나오자마자 1초만에 감지되는 수준"): 거탐 같은 게 처음 보이면, 위의 확인이 끝나기 전에 짧은 소리만 한 번.
+  // 번쩍이는 스킬을 잘못 볼 수 있어서 알림 창·막대·휴대폰은 안 보내요. 진짜면 확인 뒤 큰 알림이 이어서 와요.
+  // 너무 잦지 않게 EARLY_GAP 에 한 번만, 거탐 알림이 막 나간 뒤(재알림 대기 중)에는 안 울려요.
+  const EARLY_GAP = 10000;
+  function lieEarly(score) {
+    const t = Date.now(), cd = (Number(S.alerts.cooldownSec) || 0) * 1000;
+    if (S.lie.early === false || t - yolo.earlyAt < EARLY_GAP) return;
+    if (lastFired.has('lie') && t - lastFired.get('lie') < cd) return;
+    yolo.earlyAt = t; yolo.earlyN++;
+    if (S.alerts.soundSet !== 'none') playSound('lieSoon');
+    log(`거탐 같은 게 보여서 먼저 '띵' 했어요 (${score.toFixed(2)}) — 계속 떠 있으면 큰 알림이 와요`);
   }
   function onLieResult(m, idx = 0) {
     const p = yolo.pending;
@@ -2187,6 +2200,8 @@
     const inGrace = src.mode === 'share' && src.startedAt && Date.now() - src.startedAt < LIE_GRACE_MS;
     if (inGrace && !yolo.active && best >= thr && !yolo.graceLogged) { yolo.graceLogged = true; log('화면 공유를 막 시작해서 거탐 알림은 잠깐 쉬어요 (접속 공지 창 같은 오탐 막기)'); }
     if (!inGrace) yolo.graceLogged = false;
+    // 이번에 처음 보인 후보면 확인을 기다리지 않고 먼저 '띵' (노트북 = 새 자리, PC = 첫 번째로 기준을 넘음)
+    if (!inGrace && !stay && !yolo.active && best >= thr && (nView ? yolo.hits === 1 : yolo.tracks.some((t) => t.n === 1 && t.t0 === p.at))) lieEarly(best);
     if (!inGrace && stay) {
       yolo.active = true;
       yolo.tracks = [];
@@ -2767,6 +2782,7 @@
   const MINE_NOTES = {
     lieMine: [[1318.5, 1318.5, 170, 60], [1318.5, 1318.5, 170, 60], [1318.5, 1318.5, 170, 60], [1760, 1760, 320, 240]], // 띵띵띵-띵
     runeMine: [[1046.5, 1046.5, 180, 30], [1568, 1568, 320, 470]], // 띵-동
+    lieSoon: [[1318.5, 1318.5, 170, 60]], // 띵 (거탐 소리의 첫 음 하나)
   };
   const mineBufs = {};
   function mineBuffer(name) {
@@ -2814,6 +2830,7 @@
   };
   SOUNDS.lieMine = (t, v) => playBuffer('lieMine', t, v);
   SOUNDS.runeMine = (t, v) => playBuffer('runeMine', t, v);
+  SOUNDS.lieSoon = (t, v) => playBuffer('lieSoon', t, v);
   // 내 소리 파일 (거탐·룬). 브라우저에만 저장돼요 (ma.sounds)
   let mySounds = store.get('ma.sounds', {});
   if (!isPlainObj(mySounds)) mySounds = {};
@@ -4396,6 +4413,14 @@ body.rune #fr{animation-name:fr}
       if (preset === 'pc' && !popOn) {
         if (!S.alerts.popup.enabled) { S.alerts.popup.enabled = true; saveSettings(); bindAll(); log('서브 모니터 큰 알림 창을 켰어요 (PC 기본)', 'ok'); }
         try { localStorage.setItem('ma.popupDefault', '1'); } catch (e) { /* 무시 */ }
+      }
+      // 노트북 거탐 검사 간격 2초 → 1초 (사용자 12-13 "나오자마자 1초만에"). 이미 쓰던 크롬에도 한 번만, 예전 기본값 2 일 때만 —
+      // 게임이 버벅여서 직접 2 로 되돌리면 그대로 둬요
+      let fastOn = '';
+      try { fastOn = localStorage.getItem('ma.lieFast') || ''; } catch (e) { fastOn = ''; }
+      if (preset === 'laptop' && !fastOn) {
+        if (Number(S.lie.interval) === 2) { S.lie.interval = 1; saveSettings(); bindAll(); log('거탐 검사를 1초마다로 바꿨어요 (게임이 버벅이면 [거짓말 탐지기]의 검사 간격을 2로)', 'ok'); }
+        try { localStorage.setItem('ma.lieFast', '1'); } catch (e) { /* 무시 */ }
       }
     }
     // 알림 소리 크게 (사용자 12-09 "노트북 알림 소리 크게, PC도"): 이미 쓰던 크롬에도 한 번만 소리 크기 1 + '소리 더 크게' 켬.

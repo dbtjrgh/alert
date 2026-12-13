@@ -53,7 +53,7 @@
                      "lie":  {
                                  "enabled":  true,
                                  "threshold":  0.45,
-                                 "interval":  2,
+                                 "interval":  1,
                                  "size":  800,
                                  "threads":  2,
                                  "confirm":  2,
