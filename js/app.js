@@ -626,14 +626,14 @@
     return canvasToBlob(c, 'image/png');
   }
   // toBlob은 호출하는 순간의 그림을 복사해요. 그래서 다음 틱에 fc가 바뀌어도 괜찮아요.
-  function frameBlob() {
+  function frameBlob(from) {
     if (src.mode === 'none' || !src.w) return Promise.resolve(null);
-    return canvasToBlob(fc, 'image/jpeg', 0.92);
+    return canvasToBlob(from || fc, 'image/jpeg', 0.92);
   }
 
-  async function saveSample(kind, label, blobP, meta) {
+  async function saveSample(kind, label, blobP, meta, from) {
     // 모으는 곳으로 보낼 것이면 지금 화면(fc)에서 바로 잘라 둬요 (조금 뒤엔 화면이 바뀌어요)
-    const sh = kind === 'frame' && SHARE_LABELS.has(label) && !(meta && meta.burst) && shareOn() ? shareGrab(meta) : null;
+    const sh = kind === 'frame' && SHARE_LABELS.has(label) && !(meta && meta.burst) && shareOn() ? shareGrab(meta, from) : null;
     try {
       const blob = await blobP;
       if (!blob) return null;
@@ -670,7 +670,7 @@
   })();
   function shareOn() { const c = S.collect && S.collect.share; return !!(c && c.enabled && c.url && c.code); }
   // 자를 자리: 거탐 AI 상자들을 합친 상자(+여유 15%), 없으면 '처음 보는 화면' 서명 상자. 둘 다 없으면 안 보내요
-  function shareGrab(meta) {
+  function shareGrab(meta, from) {
     if (src.mode !== 'share' || !src.w) return null;
     let x0, y0, x1, y1;
     const bx = meta && Array.isArray(meta.boxes) ? meta.boxes.filter((b) => b && b.w > 0 && b.h > 0) : [];
@@ -689,7 +689,7 @@
     const k = Math.min(1, SHARE.LONG / Math.max(w, h));
     const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
     const cx = c.getContext('2d'); cx.imageSmoothingQuality = 'high';
-    cx.drawImage(fc, x0, y0, w, h, 0, 0, c.width, c.height);
+    cx.drawImage(from || fc, x0, y0, w, h, 0, 0, c.width, c.height);
     return { canvas: c, crop: { x: x0, y: y0, w, h }, res: [src.w, src.h], surface: crop.rect ? 'tab-crop' : (src.kind || 'screen') };
   }
   async function shareQueue(sh, id, label, meta) {
@@ -1810,6 +1810,7 @@
   const yolo = {
     worker: null, ready: false, busy: false, error: null, seq: 0, lastRun: 0,
     hits: 0, low: 0, active: false, last: null, lastUncertain: 0, pending: null,
+    hitAt: 0, tracks: [], shot: document.createElement('canvas'), // shot = AI 에 보낸 바로 그 화면
   };
   // 어떤 모델을 쓸지 정해요 (models/models.json 기준).
   // 기본 자리: 고른 모델 → 우리 모델(lie_n_int8) → 원래 기본 모델(lie_int8) → 없으면 새 유형 모델이 기본 자리를 맡아요.
@@ -1985,6 +1986,10 @@
       return { r: vr, scale, W, H, data: lctx.getImageData(0, 0, W, H).data.buffer };
     });
     const v0 = views[0];
+    // AI 가 답하는 0.8~3초 사이에 지금 화면(fc)은 바뀌어요. 거르기와 사진은 AI 가 본 바로 그 화면으로 해야 맞아요
+    // (12-12 08:53 설정 창을 0.92 로 봤는데, 거를 땐 창이 이미 닫혀서 '가방·스킬 같은 창' 거르기를 빠져나갔어요)
+    if (yolo.shot.width !== src.w || yolo.shot.height !== src.h) { yolo.shot.width = src.w; yolo.shot.height = src.h; }
+    yolo.shot.getContext('2d', { willReadFrequently: true }).drawImage(fc, 0, 0);
     const both = S.lie.extra && yolo2.ready;
     yolo.busy = true;
     yolo.busyAt = Date.now();
@@ -2034,33 +2039,53 @@
   const docCv = document.createElement('canvas'); docCv.width = 48; docCv.height = 48;
   const docCx = docCv.getContext('2d', { willReadFrequently: true });
   // 상자 안에서 '밝은 무채색'(세 색이 모두 lo 이상이고 서로 spread 이내) 점의 비율
-  function grayFrac(x, y, w, h, lo, spread) {
+  function grayFrac(x, y, w, h, lo, spread, cv = fc) {
     const x0 = Math.max(0, Math.round(x)), y0 = Math.max(0, Math.round(y));
-    const x1 = Math.min(src.w, Math.round(x + w)), y1 = Math.min(src.h, Math.round(y + h));
+    const x1 = Math.min(cv.width, Math.round(x + w)), y1 = Math.min(cv.height, Math.round(y + h));
     if (x1 - x0 < 4 || y1 - y0 < 4) return 0;
     docCx.imageSmoothingEnabled = false;
-    try { docCx.drawImage(fc, x0, y0, x1 - x0, y1 - y0, 0, 0, 48, 48); } catch (e) { return 0; }
+    try { docCx.drawImage(cv, x0, y0, x1 - x0, y1 - y0, 0, 0, 48, 48); } catch (e) { return 0; }
     const d = docCx.getImageData(0, 0, 48, 48).data;
     let n = 0;
     for (let i = 0; i < d.length; i += 4) { const r = d[i], g = d[i + 1], b = d[i + 2], mx = Math.max(r, g, b), mn = Math.min(r, g, b); if (mn >= lo && mx - mn <= spread) n++; }
     return n / 2304;
   }
-  const whiteFrac = (x, y, w, h) => grayFrac(x, y, w, h, 225, 25);
+  const whiteFrac = (x, y, w, h, cv) => grayFrac(x, y, w, h, 225, 25, cv);
   // 게임 UI 창(인벤토리·스킬 등)인지: 상자 안에 밝은 회색·흰 칸이 많으면 (12-08 PC·노트북 시험: 인벤토리·스킬 창을 0.58~0.94 로 13번 오알림).
   // 진짜 거탐 창(LIE DETECTOR)은 짙은 남색·청록 바탕이라 밝은 무채색이 거의 없어요. 사냥 중에도 늘 적용해요
   // 실측(48×48): 오알림 인벤·스킬 창 0.62~0.80(5건)·0.31~0.35(7건), 진짜 거탐 클릭형·비올레타·예전 유형 0~0.09,
   // 진짜 도형 예고 창 0.27~0.28(밝은 창이라 높음!) → 기준 0.5. 0.31~0.35 쪽은 모양(LIE_TALL_NEW 1.0)으로 빼요
   const PANEL = { LO: 200, SPREAD: 22, FRAC: 0.5 };
-  const panelFrac = (d) => grayFrac(d.x, d.y, d.w, d.h, PANEL.LO, PANEL.SPREAD);
+  const panelFrac = (d, cv) => grayFrac(d.x, d.y, d.w, d.h, PANEL.LO, PANEL.SPREAD, cv);
   window.__maPanel = (b) => panelFrac(b);
   const DOC = { IN: 0.6, RING: 0.6 };
-  function docLike(d) {
-    const inside = whiteFrac(d.x, d.y, d.w, d.h);
+  function docLike(d, cv) {
+    const inside = whiteFrac(d.x, d.y, d.w, d.h, cv);
     if (inside < DOC.IN) return null;
-    const around = whiteFrac(d.x - d.w / 2, d.y - d.h / 2, d.w * 2, d.h * 2);
+    const around = whiteFrac(d.x - d.w / 2, d.y - d.h / 2, d.w * 2, d.h * 2, cv);
     return around >= DOC.RING ? { inside: +inside.toFixed(2), around: +around.toFixed(2) } : null;
   }
   window.__maDoc = (b) => { const r = docLike(b); return { r, inside: whiteFrac(b.x, b.y, b.w, b.h), around: whiteFrac(b.x - b.w / 2, b.y - b.h / 2, b.w * 2, b.h * 2) }; };
+  // 알림 전에 '같은 자리에 계속 떠 있는지' 봐요 (사용자 12-13 "거탐 오작동인데 왜 떴는지도 모르겠음").
+  // 예전엔 점수가 0.75 를 넘으면 한 번만 보고 바로, 아니면 자리와 상관없이 두 번 연속이면 울려서, 번쩍이는 스킬·데미지 숫자와
+  // 닫히는 중인 인벤·설정 창에 울렸어요. 진짜 거탐 창은 15초쯤 계속 떠 있어서 3초쯤 봐도 놓치지 않아요. (12-13 04:05 오알림은 2초 사이 두 번 잡혔고, 그 0.8초쯤 뒤 사진에선 0.01 이었어요 → MS 2800)
+  // - 같은 자리(겹침 0.3)에서 need 번, 처음과 끝이 MS 넘게 떨어져야 해요. 잠깐 가려지는 건 한 번까지 봐줘요(LOST).
+  // - 거탐이 움직이는 경우 대비: 자리와 상관없이 계속 연속으로 ANY 넘게 잡히면 그것도 알려요.
+  const STAY = { GAP: 1000, IOU: 0.3, LOW: 0.6, MS: 2800, LOST: 2, ANY: 5000 };
+  function lieStay(dets, thr, at, need) {
+    const T = yolo.tracks;
+    for (const t of T) t.seen = false;
+    for (const d of dets.slice().sort((a, b) => b.score - a.score)) {
+      if (d.score < thr * STAY.LOW) break;
+      const box = { x: d.x, y: d.y, w: d.w, h: d.h };
+      const t = T.find((q) => !q.seen && nIou(q.box, box) >= STAY.IOU);
+      if (t) { t.seen = true; t.miss = 0; t.box = box; if (d.score >= thr) { t.n++; t.t1 = at; } }
+      else if (d.score >= thr) T.push({ box, n: 1, t0: at, t1: at, miss: 0, seen: true });
+    }
+    for (let i = T.length - 1; i >= 0; i--) if (!T[i].seen && ++T[i].miss >= STAY.LOST) T.splice(i, 1);
+    return T.some((t) => t.t1 === at && t.n >= need && t.t1 - t.t0 >= STAY.MS)
+      || (yolo.hits >= need + 2 && at - yolo.hitAt >= STAY.ANY);
+  }
   function onLieResult(m, idx = 0) {
     const p = yolo.pending;
     if (!p || p.seq !== m.seq) { if (idx === 0 && (!p || p.need === 1)) yolo.busy = false; return; }
@@ -2133,7 +2158,7 @@
     }
     // 밝은 회색 칸이 많은 게임 UI 창(인벤토리·스킬)의 상자는 빼요 — 늘
     let panel = 0;
-    for (let i = dets.length - 1; i >= 0; i--) { const pf = panelFrac(dets[i]); dets[i].panel = +pf.toFixed(2); if (pf >= PANEL.FRAC) { dets.splice(i, 1); panel++; } }
+    for (let i = dets.length - 1; i >= 0; i--) { const pf = panelFrac(dets[i], yolo.shot); dets[i].panel = +pf.toFixed(2); if (pf >= PANEL.FRAC) { dets.splice(i, 1); panel++; } }
     if (panel) {
       best = dets.reduce((a, d) => Math.max(a, d.score), 0);
       if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
@@ -2141,7 +2166,7 @@
     // 흰 바탕 글자 화면의 상자는 빼요. 지금 게임 화면이 아닐 때만(미니맵에서 내 캐릭터를 1분 넘게 못 봄) — 사냥 중 진짜 거탐은 그대로 알려요
     let doc = 0;
     if (dets.length && !inGameNow(Date.now())) {
-      for (let i = dets.length - 1; i >= 0; i--) if (docLike(dets[i])) { dets.splice(i, 1); doc++; }
+      for (let i = dets.length - 1; i >= 0; i--) if (docLike(dets[i], yolo.shot)) { dets.splice(i, 1); doc++; }
       if (doc) {
         best = dets.reduce((a, d) => Math.max(a, d.score), 0);
         if (best2 != null) best2 = dets.reduce((a, d) => (d.m === 'new' ? Math.max(a, d.score) : a), 0);
@@ -2153,28 +2178,31 @@
     if (src.mode === 'none') return;
 
     const thr = S.lie.threshold;
-    if (best >= thr) yolo.hits++; else yolo.hits = 0;
+    if (best >= thr) { if (!yolo.hits) yolo.hitAt = p.at; yolo.hits++; } else yolo.hits = 0;
+    // 조각까지 보는 PC 는 한 번 보는 데 3초 넘게 걸려서, 더 확인하면 클릭형이 13초 만에 울렸어요(12-13 시험) → PC 는 예전 조건 그대로
+    const stay = !yolo.active && (nView ? (yolo.hits >= S.lie.confirm || best >= Math.min(0.95, thr + 0.3)) : lieStay(dets, thr, p.at, 1 + Math.max(1, Number(S.lie.confirm) || 2)));
     // 화면 공유를 막 시작했을 때(게임 접속·캐릭터 들어가기 직후)는 거탐 알림을 잠깐 쉬어요.
     // 접속하면 뜨는 공지·이벤트 안내 창을 새 유형이 0.92 로 잘못 본 적이 있어요(공유 시작 19초 뒤).
     // 거탐은 사냥을 해야 뜨는 거라 접속 직후엔 안 떠요. 그 사이 높은 점수 화면은 lie_uncertain 으로 저장돼요.
     const inGrace = src.mode === 'share' && src.startedAt && Date.now() - src.startedAt < LIE_GRACE_MS;
     if (inGrace && !yolo.active && best >= thr && !yolo.graceLogged) { yolo.graceLogged = true; log('화면 공유를 막 시작해서 거탐 알림은 잠깐 쉬어요 (접속 공지 창 같은 오탐 막기)'); }
     if (!inGrace) yolo.graceLogged = false;
-    if (!inGrace && !yolo.active && (yolo.hits >= S.lie.confirm || best >= Math.min(0.95, thr + 0.3))) {
+    if (!inGrace && stay) {
       yolo.active = true;
+      yolo.tracks = [];
       yolo.low = 0;
       const boxes = dets.filter((d) => d.score >= thr);
       // 알림이 간 뒤에도 거탐 창이 떠 있는 동안 3초마다 최대 5장 더 저장해요 (모양·각도가 프레임마다 달라서 학습에 좋아요).
       // 알림의 맞아요/오알림을 누르면 이 사진들도 같이 정답이 붙어요.
       yolo.burst = { list: [], next: Date.now() + 3000, until: Date.now() + 25000 };
-      const sample = () => saveSample('frame', 'lie_detected', frameBlob(), { best, boxes, w: src.w, h: src.h, roi: S.lie.roi ? p.r : null });
-      if (fireAlert('lie', 'lie', `거짓말 탐지기가 떴어요! (${best.toFixed(2)})`, { feedback: 'lie', sample, boxes, fw: src.w, fh: src.h, burst: yolo.burst })) saveShotFile('lie', boxes);
+      const sample = () => saveSample('frame', 'lie_detected', frameBlob(yolo.shot), { best, boxes, w: src.w, h: src.h, roi: S.lie.roi ? p.r : null }, yolo.shot);
+      if (fireAlert('lie', 'lie', `거짓말 탐지기가 떴어요! (${best.toFixed(2)})`, { feedback: 'lie', sample, boxes, fw: src.w, fh: src.h, burst: yolo.burst, from: yolo.shot })) saveShotFile('lie', boxes);
     } else if (yolo.active) {
       const bu = yolo.burst, nowB = Date.now();
       if (bu && src.mode === 'share' && bu.list.length < 5 && nowB >= bu.next && nowB < bu.until) {
         bu.next = nowB + 3000;
         const bx = dets.slice(0, 3);
-        bu.list.push({ p: saveSample('frame', 'lie_detected', frameBlob(), { best, boxes: bx, w: src.w, h: src.h, burst: true }), boxes: bx.length });
+        bu.list.push({ p: saveSample('frame', 'lie_detected', frameBlob(yolo.shot), { best, boxes: bx, w: src.w, h: src.h, burst: true }), boxes: bx.length });
       }
       if (best < thr * 0.6) { if (++yolo.low >= 3) { yolo.active = false; yolo.hits = 0; yolo.low = 0; yolo.burst = null; log('거짓말 탐지기 창이 사라졌어요'); } } else yolo.low = 0;
     }
@@ -2183,7 +2211,7 @@
       const gap = best >= thr ? 20000 : 120000;
       if (Date.now() - yolo.lastUncertain >= gap) {
         yolo.lastUncertain = Date.now();
-        saveSample('frame', 'lie_uncertain', frameBlob(), { best, boxes: dets.slice(0, 3), w: src.w, h: src.h });
+        saveSample('frame', 'lie_uncertain', frameBlob(yolo.shot), { best, boxes: dets.slice(0, 3), w: src.w, h: src.h });
       }
     }
   }
@@ -3101,7 +3129,7 @@ body.rune #fr{animation-name:fr}
     log(msg, 'alert');
     // 샘플은 알림이 실제로 나갈 때만 저장해요 (재알림 대기 중이면 저장 안 함)
     if (opts.sample) opts.sampleP = opts.sample();
-    const shotP = opts.noShot ? null : makeShot(opts.boxes);
+    const shotP = opts.noShot ? null : makeShot(opts.boxes, opts.from);
     if (S.alerts.flash && (kind === 'lie' || kind === 'rune' || kind === 'janus')) requestFlash(kind, Number(S.alerts.flashSec) || 3);
     if (S.alerts.popup && S.alerts.popup.enabled && (kind === 'lie' || kind === 'rune')) openAlertWin(kind, msg);
     const mute = !!opts.silent; // 소리·말하기·윈도우 알림 없이 화면 막대만
@@ -3227,13 +3255,13 @@ body.rune #fr{animation-name:fr}
 
   // 휴대폰 전송용 스크린샷 (가로 최대 1280, JPEG 0.8, 박스는 빨강)
   const shotC = document.createElement('canvas');
-  function makeShot(boxes) {
+  function makeShot(boxes, from) {
     if (!S.alerts.shot || src.mode === 'none' || !src.w) return null;
     const sc = Math.min(1, 1280 / src.w);
     shotC.width = Math.round(src.w * sc);
     shotC.height = Math.round(src.h * sc);
     const x = shotC.getContext('2d');
-    x.drawImage(fc, 0, 0, shotC.width, shotC.height);
+    x.drawImage(from || fc, 0, 0, shotC.width, shotC.height);
     if (boxes && boxes.length) {
       x.strokeStyle = '#ff2020';
       x.lineWidth = 3;
@@ -3735,7 +3763,7 @@ body.rune #fr{animation-name:fr}
   }
   function resetDetectors() {
     resetMinimap();
-    yolo.hits = 0; yolo.low = 0; yolo.active = false; yolo.last = null; yolo.lastRun = 0;
+    yolo.hits = 0; yolo.low = 0; yolo.active = false; yolo.last = null; yolo.lastRun = 0; yolo.tracks = [];
     tplState.clear();
     jn.pending = null; jn.text = ''; jn.unknown = 0;
     xp.lastRaw = null;
@@ -4247,7 +4275,7 @@ body.rune #fr{animation-name:fr}
         if (now - mm.lastScan >= (S.scanMs || 250)) { mm.lastScan = now; if (S.minimap.roi) scanMinimap(); else autoMinimap(); }
         if (S.rules.rune.enabled && S.rules.rune.curse && now - curse.last >= CURSE.EVERY) { curse.last = now; checkCurse(now); }
         if (S.lie.enabled && S.lie.click !== false && now - clk.last >= CLICK.EVERY) { clk.last = now; checkClickLie(now); }
-        if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= S.lie.interval * 1000) { yolo.lastRun = now; runLie(); }
+        if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= (yolo.tracks.length && !yolo.active ? Math.min(STAY.GAP, S.lie.interval * 1000) : S.lie.interval * 1000)) { yolo.lastRun = now; runLie(); }
         // 워커가 응답 없이 오래 걸리면 풀어 줘요
         if (yolo.busy && now - (yolo.busyAt || 0) > 15000) yolo.busy = false;
         if (match.busy && now - (match.busyAt || 0) > 20000) match.busy = false;
