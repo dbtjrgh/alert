@@ -947,6 +947,8 @@
     }
     return best;
   }
+  // 룬 색으로 쓸 만한 보라인지: 빨강·파랑이 둘 다 초록보다 60 넘게 큼 (기본 212,109,240 = 103)
+  const runePurple = (c) => Math.min(c[0], c[2]) - c[1] > 60;
   function findBlobs(img, rule) {
     const { width: w, height: h, data } = img;
     const n = w * h;
@@ -971,7 +973,7 @@
       // 배경과 섞여 어두워져요(합성 시험: 212,109,240 → 가장 진한 점 160,101,188). 정한 색 ±(tol×2) 이거나,
       // 정한 색이 보라 계열이면 '빨강·파랑이 둘 다 초록보다 25 넘게 크고 어느 정도 밝은' 보라 점도 룬 색으로 봐요.
       // 단 파랑이 빨강만큼은 돼야 해요: 미니맵의 분홍 동그라미(다른 유저 점, 빨강 > 파랑)를 룬으로 잘못 보던 것 막기 (시험 15장 중 7장 → 고침)
-      const t2 = tol * 2, purple = Math.min(cr, cb) - cg > 60;
+      const t2 = tol * 2, purple = runePurple(rule.color);
       for (let i = 0, j = 0; i < n; i++, j += 4) {
         const R = data[j], G = data[j + 1], B = data[j + 2];
         // 파랑이 빨강보다 8 넘게: 합성 룬 덩어리 평균 150,110,173 (파랑-빨강 23) / 오알림 덩어리 129,97,126·128,93,123 (거의 같음)
@@ -1661,6 +1663,15 @@
     // 룬
     const rr = S.rules.rune, rs = mm.rune;
     if (rr.enabled) {
+      // 41차 (사용자 12-14 "pc로 하니까 룬 오탐 겁나 많이 뜨는데"): PC에 룬 색이 흐린 회보라 RGB 142,111,149 로 저장돼 있었어요
+      // (방송 화면에서 '색 찍기'로 찍힌 색). 이 색 ±36 이면 미니맵 분홍 점 테두리·배경까지 룬으로 봐요 → PC 방송에서는 기본 룬 색으로 되돌려요.
+      if (mmStream() && rr.match === 'color' && !runePurple(rr.color)) {
+        log(`PC 방송 화면에서는 찍힌 룬 색 RGB(${rr.color.join(', ')})이 흐려서 헛알림이 나요 → 기본 룬 색 RGB(${DEFAULTS.rules.rune.color.join(', ')})으로 되돌렸어요`, 'warn');
+        rr.color = DEFAULTS.rules.rune.color.slice();
+        rs.hits = 0;
+        saveSettings();
+        updSwatches();
+      }
       // PC 방송 화면(원래보다 1.15배 넘게 큰 화면 = 디스코드 방송을 크게 띄운 것)은 방송용 색 기준으로 (findBlobs 'stream')
       // 방송은 아이콘이 번져서 덩어리가 커져요 → 15칸보다 작은 점(방송 잡티)은 빼요 (합성 룬 64칸, 오알림 5·9칸)
       const rx = mmStream() && rr.match === 'color' ? { ...rr, match: 'stream', minArea: Math.max(rr.minArea || 0, 15) } : rr;
@@ -4534,6 +4545,13 @@ body.rune #fr{animation-name:fr}
       }
       if (!n) return;
       const col = [Math.round(sr / n), Math.round(sg / n), Math.round(sb / n)];
+      if (pickMode === 'rune' && mmStream() && !runePurple(col)) {
+        // 41차: 방송 화면은 색이 흐려서 찍힌 색이 보라가 아니면 저장하지 않아요 (흐린 색은 헛알림이 나요)
+        log(`찍힌 색 RGB(${col.join(', ')})은 방송 때문에 흐려서 룬 색으로 쓰지 않았어요. 룬 색은 그대로 RGB(${S.rules.rune.color.join(', ')})예요`, 'warn');
+        pickMode = null;
+        for (const x of document.querySelectorAll('[data-pick]')) x.classList.remove('on');
+        return;
+      }
       S.rules[pickMode].color = col;
       saveSettings();
       updSwatches();
