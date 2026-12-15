@@ -1,7 +1,44 @@
 {
-  "version": 3,
-  "note": "Claude 가 ZIP·모은 데이터를 보고 정한 아는 화면. screens: label inventory·auction·event·menu·npc·worldmap·shop·quest·ui = 저장 안 하고 넘어감, lie = 거탐 알림 (ex = 사진의 meta.sig: box 32x18 칸 상자, rgb 그 안 64x36 칸 색). maps: label truth = 진실의 방 화면 (ex = meta.msig: 화면 전체 32x18 칸 색). tools/known_add.ps1 로 추가",
-  "updated": "2026-12-07",
-  "screens": [],
-  "maps": []
+    "version":  3,
+    "note":  "Claude 가 ZIP·모은 데이터를 보고 정한 아는 화면. screens: label inventory·auction·event·menu·npc·worldmap·shop·quest·ui = 저장 안 하고 넘어감, lie = 거탐 알림 (ex = 사진의 meta.sig: box 32x18 칸 상자, rgb 그 안 64x36 칸 색). maps: label truth = 진실의 방 화면 (ex = meta.msig: 화면 전체 32x18 칸 색). tools/known_add.ps1 로 추가",
+    "updated":  "2026-12-16",
+    "screens":  [
+                    {
+                        "id":  "lie-1",
+                        "label":  "lie",
+                        "name":  "도형 TARGET 예고 창 (흰 창)",
+                        "ex":  [
+                                   {
+                                       "box":  [
+                                                   21,
+                                                   8,
+                                                   31,
+                                                   16
+                                               ],
+                                       "rgb":  "OkVBT141UmM2S1k1Q1RBMT9JMT5JMD5IMD5ILz1ILzpDLjc+LzlALzg/Lzg/Lzc/Lzc/Ljg/MjtHMDlBLzg+KCUuZW92sLO0sLS2r7K0sLW3r7S3sLS3r7S3r7S3r7S2sLK0r7Kzr7K0r7K0r7Gzr7GzsLK0sLK0sLO3r7K1c3h8NzQ8hIWK7+/v7+/v7+/v7e3t7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/v7+/vmJyfNTNAhISJ7+/v7+/v7+/v0tLS4uLi3t7e3d3d29vb2NjY3d3d3t7e2NjY4ODg2tra29vb3t7e7u7u7+/v7+/vmZygOzdKhYSJ7+/v7+/v39/f29vb4uLi29vb3d3d29vb2tra29vb39/f39/f3d3d2tra29vb2dnZ4ODg7+/v7+/vmZ2gQj9UhISK7+/v7+/v7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7u7+/v7+/vmp2gaGJLf4GH4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTk4eTklZqbdWpYcnh+yM/PyM/PyM/PyM/Pxs3Oxs3Nxs3Nxs3OxczMxMvMxczNxczNxs3Nxs3Nxs3NyM/PyM/PyM/PyM/PgoqMIyQrc3l/yM/PyM/PxMvMwcjKusLEt77Btby/uL/Bsrm6rrW3tr7AuL/CuMDCtby/usLEwcnKxs3NyM/PyM/PhYyPTEVWcnl9yM/PyM/PxMvMwcnKwsnKwcjJvcTFv8bHwcjIwsnKwMfIwsnKwsnKwMfIwsnKwcjJxczNyM/PyM/PhYyPXGB3cnl+yM/PyM/PxczMvcTGv8bHvMPFub/BrrW3t76/u8LFu8LFusHDusHDvsXHuL/CvMPGxMvMyM/PyM/PhYyQY3KPc3qAyM/PyM/PyM/PyM/PyM/PyM/Pu8LDt76/rLO1v8bIuL/CvMTGw8rLyM/PyM/PyM/PyM/PyM/PyM/Pho2RbHiTc3l/yM/PyM/PyM/PyM/PyM/Pxs3NusHAusG/ucC+usC/ub++uL69ucC+xMvLyM/PyM/PyM/PyM/PyM/PiI+Td4Sic3p/yM/PyM/PyM/PyM/PyM/PusLBnYNJk3U6jW82oYZNlXhAjnNAsZlcs7exyM/PyM/PyM/PyM/PyM/PiI+Rfnl9cnl+yM/PyM/PyM/PyM/PyM/PusLBq5RanoBAm39Kx7aSsZxxvKRot59htbqzyM/PyM/PyM/PyM/PyM/PhYyPc3l6dH2DyM/PyM/PyM/PyM/PyM/Pu8LCtp9kqpFVophwdHtRpJ15n4dNl3c4srWuyM/PyM/PyM/PyM/PyM/PhYyPV2x6dX2ByM/PyM/PyM/PyM/PyM/PusLBhmg1pIxQdoA6dX80aHEse2EqsZhcrrCpyM/PyM/PyM/PyM/PyM/Pi46Se3FwdHuCyM/PyM/PyM/PyM/PyM/PwMfHtK2RqqF+rqWGppx6n5JxhnddnpFvub67yM/PyM/PyM/PyM/PyM/Pio6SjHZs",
+                                       "from":  "20261215112136-bd42cbdb"
+                                   }
+                               ]
+                    },
+                    {
+                        "id":  "lie-2",
+                        "label":  "lie",
+                        "name":  "비올레타 예고 창",
+                        "ex":  [
+                                   {
+                                       "box":  [
+                                                   25,
+                                                   10,
+                                                   30,
+                                                   14
+                                               ],
+                                       "rgb":  "b2hrOUVNO0pTOERJP0hLQEtRP0RKQUlONEJHQEVQP0ZROkFJlo+INVJHIElmNlxzW4GYT3SMUXmUVHiOX4SaHEVkWn+WUnyaoJKmQD08Pzo9PTs+Pjw+PTs9PTw+PTs+PT0+Pj0/Ojw+PDw/j4mKGGaIVYmhU4SiZoJWcYxdMGtvZYhobKG4YZ+3TI+nOYKggoqKEXqdFXqZEHyYFHqbEnqfEXmYEHmYEXybFXubEHugEnqdjIuBCpSzDpKvC5O1DJS0C5KwDpKyCJSyDJKxB5OzDpOyDZSvkY6SjY2PjpCQY2NhXmBfYGJiYmJiYmViKywtKywrLSwrKiwsiYSCe3t7fHx+cG5pWFZTbGxtd3V4XV1bLCssS0tMvIeaKywniYuTY2NhhoOFZGJlf3x9iYeIk5CSYF1eLScp+uDx6426snCWhY6TR0VIRUNGRkNGR0VFR0VGSEZHRkNGLCwuuaqf072aynWG",
+                                       "from":  "20261215120139-f92a2b56"
+                                   }
+                               ]
+                    }
+                ],
+    "maps":  [
+
+             ]
 }

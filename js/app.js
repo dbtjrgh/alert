@@ -1824,6 +1824,17 @@
     hitAt: 0, tracks: [], shot: document.createElement('canvas'), // shot = AI 에 보낸 바로 그 화면
     earlyAt: 0, earlyN: 0, // 먼저 '띵' 을 마지막으로 낸 때, 낸 횟수
     vi: 0, nv: 1, stick: -1, stickMiss: 0, vb: [], // PC 번갈아 보기: 다음 차례, 나눈 수, 이어서 볼 쪽(-1 = 없음), 쪽마다 마지막 결과
+    hist: [], stalls: 0, stallLog: 0, // 41차: 최근 2분 반 검사 기록(진실의 방·수동 등록 때 같이 남김), AI 가 15초 넘게 답 없던 횟수
+  };
+  // 41차 (12-15 20:21 노트북이 '도형 TARGET 예고 창'을 놓쳐 진실의 방): 그때 AI 점수가 0 이었는데, 같은 화면을 시험에 넣으면 0.96 이라 원인을 못 찾았어요.
+  // 다음에 또 놓치면 원인을 알 수 있게, 그 전 2분 동안 AI 가 실제로 돌았는지·거르기 전/후 점수·어떤 거르기로 빠졌는지를 같이 남겨요
+  const lieDiag = () => {
+    const now = Date.now();
+    return {
+      hist: yolo.hist.filter((h) => now - h[0] <= 120000).map((h) => [h[0] - now, ...h.slice(1)]),
+      stalls: yolo.stalls, busy: yolo.busy, busyFor: yolo.busy ? now - (yolo.busyAt || now) : 0,
+      ready: yolo.ready, err: yolo.error ? String(yolo.error).slice(0, 80) : null, on: !!S.lie.enabled,
+    };
   };
   // 어떤 모델을 쓸지 정해요 (models/models.json 기준).
   // 기본 자리: 고른 모델 → 우리 모델(lie_n_int8) → 원래 기본 모델(lie_int8) → 없으면 새 유형 모델이 기본 자리를 맡아요.
@@ -2041,7 +2052,7 @@
     return d.x <= e || d.y <= e || d.x + d.w >= src.w - e || d.y + d.h >= src.h - e;
   }
   // 시험·점검용(읽기만): 마지막 거탐 검사 결과와 거르기 전 상자
-  window.__maLie = () => ({ last: yolo.last, raw: yolo.raw, early: yolo.earlyN });
+  window.__maLie = () => ({ last: yolo.last, raw: yolo.raw, early: yolo.earlyN, diag: lieDiag() });
   // 전체 화면 공유에서 알리미 창이 화면의 어디에 있는지 (화면 픽셀 → 받은 화면 픽셀). 알리미 창이 포커스일 때만 돌려줘요
   function selfRectInFrame() {
     if (crop.rect || src.kind === 'cam' || !src.w || !src.h || !document.hasFocus()) return null;
@@ -2216,6 +2227,9 @@
       yolo.last.dets = round.flatMap((v) => v.dets);
     }
     yolo.raw = rawDets; // 시험용: 거르기 전 상자 (window.__maLie 로 읽음)
+    // 41차 진단 기록: [시각, 거른 뒤, 거르기 전, 걸린 ms, 모양, 오알림 자리, 알리미 창, 밝은 창, 흰 글자] (lieDiag)
+    yolo.hist.push([Date.now(), +best.toFixed(2), +rawDets.reduce((a, d) => Math.max(a, d.score), 0).toFixed(2), ms, tall, skipped, self, panel, doc]);
+    while (yolo.hist.length && Date.now() - yolo.hist[0][0] > 150000) yolo.hist.shift();
     $('lieStat').textContent = `점수 ${best.toFixed(2)}${best2 != null ? ` (새 유형 ${best2.toFixed(2)})` : ''} · ${ms}ms · 입력 ${p.W}×${p.H}${p.one ? ` · ${p.vi ? `조각 ${p.vi}/${nView}` : '전체'}` : nView ? ` + 조각 ${nView}개` : ''}${skipped ? ` · 오알림 자리 ${skipped}곳 뺌` : ''}${tall ? ` · 거탐 창 모양이 아닌 곳 ${tall}곳 뺌` : ''}${self ? ` · 알리미 창 안 ${self}곳 뺌` : ''}${panel ? ` · 가방·스킬 같은 창 ${panel}곳 뺌` : ''}${doc ? ` · 흰 글자 화면 ${doc}곳 뺌` : ''}`;
     if (src.mode === 'none') return;
 
@@ -4207,7 +4221,8 @@ body.rune #fr{animation-name:fr}
       const thumbC = document.createElement('canvas'); thumbC.width = 320; thumbC.height = 180;
       thumbC.getContext('2d').drawImage(fc, 0, 0, 320, 180);
       const thumb = await canvasToBlob(thumbC, 'image/jpeg', 0.7);
-      await DB.add({ ts: Date.now(), kind: 'frame', label: 'map_after', mime: 'image/jpeg', blob: thumb, meta: { grp, msig, truth: true, score: sc } });
+      const diag = lieDiag();
+      await DB.add({ ts: Date.now(), kind: 'frame', label: 'map_after', mime: 'image/jpeg', blob: thumb, meta: { grp, msig, truth: true, score: sc, lie: diag } });
       for (const f of pre) await DB.add({ ts: f.t, kind: 'frame', label: 'lie_missed_pre', mime: 'image/jpeg', blob: f.blob, meta: { grp, before: tr.lastMapAt - f.t } });
       refreshCountsSoon();
       log(`진실의 방으로 옮겨진 것 같아요. 그 전 ${Math.round(pre.length * TR.EVERY / 1000)}초 화면 ${pre.length}장을 남겼어요 — 놓친 거탐을 배우는 데 써요`, 'warn');
@@ -4217,7 +4232,7 @@ body.rune #fr{animation-name:fr}
           for (const f of pre.slice(i, i + TR.CHUNK)) frames.push(await blobB64(f.blob));
           sharePush({ v: 1, app: 'alert', kind: 'truth', label: 'lie_missed_pre', uid: shareUid, sid: grp, part: i / TR.CHUNK, ts: Date.now(), res: [src.w, src.h], surface: crop.rect ? 'tab-crop' : (src.kind || 'screen'), frames, meta: { grp, mapAt: tr.lastMapAt, every: TR.EVERY } });
         }
-        sharePush({ v: 1, app: 'alert', kind: 'map', label: 'truth_after', uid: shareUid, sid: grp, ts: Date.now(), res: [src.w, src.h], img: await blobB64(thumb), meta: { grp, msig, score: sc } });
+        sharePush({ v: 1, app: 'alert', kind: 'map', label: 'truth_after', uid: shareUid, sid: grp, ts: Date.now(), res: [src.w, src.h], img: await blobB64(thumb), meta: { grp, msig, score: sc, lie: diag } });
       }
     } finally { tr.busy = false; }
   }
@@ -4285,7 +4300,7 @@ body.rune #fr{animation-name:fr}
       const fullP = frameBlob(), curP = manualSmall(); // 지금 화면부터 잡아요
       const pre = mr.ring.filter((f) => now - f.t <= MR.KEEP * MR.EVERY + 1500);
       const full = await fullP, cur = await curP;
-      const meta0 = { manual: true, grp, w: src.w, h: src.h, best: yolo.last ? yolo.last.best : null };
+      const meta0 = { manual: true, grp, w: src.w, h: src.h, best: yolo.last ? yolo.last.best : null, lie: lieDiag() };
       if (full) await DB.add({ ts: now, kind: 'frame', label: 'lie_missed', mime: full.type, blob: full, meta: { ...meta0, before: 0 } });
       for (const f of pre) await DB.add({ ts: f.t, kind: 'frame', label: 'lie_missed_pre', mime: 'image/jpeg', blob: f.blob, meta: { ...meta0, before: now - f.t } });
       refreshCountsSoon();
@@ -4326,7 +4341,10 @@ body.rune #fr{animation-name:fr}
         if (S.lie.enabled && S.lie.click !== false && now - clk.last >= CLICK.EVERY) { clk.last = now; checkClickLie(now); }
         if (S.lie.enabled && yolo.ready && !yolo.busy && now - yolo.lastRun >= (yolo.tracks.length && !yolo.active ? Math.min(STAY.GAP, S.lie.interval * 1000 / yolo.nv) : S.lie.interval * 1000 / yolo.nv)) { yolo.lastRun = now; runLie(); }
         // 워커가 응답 없이 오래 걸리면 풀어 줘요
-        if (yolo.busy && now - (yolo.busyAt || 0) > 15000) yolo.busy = false;
+        if (yolo.busy && now - (yolo.busyAt || 0) > 15000) {
+          yolo.busy = false; yolo.stalls++;
+          if (now - yolo.stallLog > 60000) { yolo.stallLog = now; log('거탐 AI 가 15초 넘게 답이 없어서 다시 돌려요 (이 동안은 거탐을 못 봐요)', 'warn'); }
+        }
         if (match.busy && now - (match.busyAt || 0) > 20000) match.busy = false;
         runNextTemplate(now);
         if (S.janus.enabled && S.janus.roi && now - jn.last >= 1000) { jn.last = now; checkJanus(now); }
