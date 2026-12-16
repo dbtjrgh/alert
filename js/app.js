@@ -59,8 +59,8 @@
       rune: { enabled: true, color: [212, 109, 240], tol: 18, minArea: 4, maxArea: 120, confirm: 3, clear: 8, verify: 0.55, shape: false, cnn: true, cnnThr: 0.5, match: 'color', repeatSec: 60, arriveSec: 20, curse: true, iconGate: false },
       user: { enabled: false, color: [255, 0, 0], tol: 40, minArea: 2, maxArea: 60, confirm: 2, clear: 12 },
     },
-    // click: 클릭형 거탐의 기운 금색 글씨로도 알리기 (12-10). early: 처음 보이면 먼저 '띵' (12-13)
-    lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true, click: true, early: true },
+    // click: 클릭형 거탐의 기운 금색 글씨로도 알리기 (12-10). (early '먼저 띵' 은 42차에 없앰)
+    lie: { enabled: true, threshold: 0.45, interval: 2, size: 800, threads: 2, confirm: 2, roi: null, ref: null, model: 'lie_all_int8.onnx', extra: true, click: true },
     janus: { enabled: false, roi: null, ref: null, lead: 10 },
     exp: { enabled: false, mode: 'bar', roi: null, ref: null, everySec: 5 },
     alerts: {
@@ -1822,7 +1822,6 @@
     worker: null, ready: false, busy: false, error: null, seq: 0, lastRun: 0,
     hits: 0, low: 0, active: false, last: null, lastUncertain: 0, pending: null,
     hitAt: 0, tracks: [], shot: document.createElement('canvas'), // shot = AI 에 보낸 바로 그 화면
-    earlyAt: 0, earlyN: 0, // 먼저 '띵' 을 마지막으로 낸 때, 낸 횟수
     vi: 0, nv: 1, stick: -1, stickMiss: 0, vb: [], // PC 번갈아 보기: 다음 차례, 나눈 수, 이어서 볼 쪽(-1 = 없음), 쪽마다 마지막 결과
     hist: [], stalls: 0, stallLog: 0, // 41차: 최근 2분 반 검사 기록(진실의 방·수동 등록 때 같이 남김), AI 가 15초 넘게 답 없던 횟수
   };
@@ -2052,7 +2051,7 @@
     return d.x <= e || d.y <= e || d.x + d.w >= src.w - e || d.y + d.h >= src.h - e;
   }
   // 시험·점검용(읽기만): 마지막 거탐 검사 결과와 거르기 전 상자
-  window.__maLie = () => ({ last: yolo.last, raw: yolo.raw, early: yolo.earlyN, diag: lieDiag() });
+  window.__maLie = () => ({ last: yolo.last, raw: yolo.raw, diag: lieDiag() });
   // 전체 화면 공유에서 알리미 창이 화면의 어디에 있는지 (화면 픽셀 → 받은 화면 픽셀). 알리미 창이 포커스일 때만 돌려줘요
   function selfRectInFrame() {
     if (crop.rect || src.kind === 'cam' || !src.w || !src.h || !document.hasFocus()) return null;
@@ -2103,35 +2102,27 @@
   // 닫히는 중인 인벤·설정 창에 울렸어요. 진짜 거탐 창은 15초쯤 계속 떠 있어서 3초쯤 봐도 놓치지 않아요. (12-13 04:05 오알림은 2초 사이 두 번 잡혔고, 그 0.8초쯤 뒤 사진에선 0.01 이었어요 → MS 2800)
   // - 같은 자리(겹침 0.3)에서 need 번, 처음과 끝이 MS 넘게 떨어져야 해요. 잠깐 가려지는 건 한 번까지 봐줘요(LOST).
   // - 거탐이 움직이는 경우 대비: 자리와 상관없이 계속 연속으로 ANY 넘게 잡히면 그것도 알려요.
-  const STAY = { GAP: 1000, IOU: 0.3, LOW: 0.6, MS: 2800, LOST: 2, ANY: 5000 };
+  // - 42차(사용자 12-17 "울리다 만다", 먼저 '띵' 없앰): 같은 자리에서 점수 HIGH 넘는 게 HIGH_N 번이면 기다리지 않고 바로 큰 알림.
+  //   진짜 거탐 예고 창은 늘 0.96 이었고(비올레타·도형, 12-15), 사냥 중 헛것은 대부분 0.78 아래였어요 (예외: 12-12 설정 창 0.92 한 번).
+  const STAY = { GAP: 1000, IOU: 0.3, LOW: 0.6, MS: 2800, LOST: 2, ANY: 5000, HIGH: 0.9, HIGH_N: 2 };
   // PC(조각 보기)는 한 번 보는 데 오래 걸려서 조금 짧게: 점수가 높으면 1초, 아니면 2.4초 넘게 같은 자리 (예전: 높으면 한 번만 보고 바로, 아니면 3.7초 사이 두 번)
   const STAY_PC = { NEED: 2, HIGH: 1000, MS: 2400 };
   function lieStay(dets, thr, at, need, ms = STAY.MS) {
-    const T = yolo.tracks;
+    const T = yolo.tracks, hi = Math.max(STAY.HIGH, thr);
     for (const t of T) t.seen = false;
     for (const d of dets.slice().sort((a, b) => b.score - a.score)) {
       if (d.score < thr * STAY.LOW) break;
       const box = { x: d.x, y: d.y, w: d.w, h: d.h };
       const t = T.find((q) => !q.seen && nIou(q.box, box) >= STAY.IOU);
-      if (t) { t.seen = true; t.miss = 0; t.box = box; if (d.score >= thr) { t.n++; t.t1 = at; } }
-      else if (d.score >= thr) T.push({ box, n: 1, t0: at, t1: at, miss: 0, seen: true });
+      if (t) { t.seen = true; t.miss = 0; t.box = box; if (d.score >= thr) { t.n++; t.t1 = at; } if (d.score >= hi) t.hn++; }
+      else if (d.score >= thr) T.push({ box, n: 1, hn: d.score >= hi ? 1 : 0, t0: at, t1: at, miss: 0, seen: true });
     }
     for (let i = T.length - 1; i >= 0; i--) if (!T[i].seen && ++T[i].miss >= STAY.LOST) T.splice(i, 1);
-    return T.some((t) => t.t1 === at && t.n >= need && t.t1 - t.t0 >= ms)
+    return T.some((t) => t.t1 === at && ((t.n >= need && t.t1 - t.t0 >= ms) || t.hn >= STAY.HIGH_N))
       || (yolo.hits >= need + 2 && at - yolo.hitAt >= STAY.ANY);
   }
-  // 먼저 '띵' (사용자 12-13 "룬처럼 나오자마자 1초만에 감지되는 수준"): 거탐 같은 게 처음 보이면, 위의 확인이 끝나기 전에 짧은 소리만 한 번.
-  // 번쩍이는 스킬을 잘못 볼 수 있어서 알림 창·막대·휴대폰은 안 보내요. 진짜면 확인 뒤 큰 알림이 이어서 와요.
-  // 너무 잦지 않게 EARLY_GAP 에 한 번만, 거탐 알림이 막 나간 뒤(재알림 대기 중)에는 안 울려요.
-  const EARLY_GAP = 10000;
-  function lieEarly(score) {
-    const t = Date.now(), cd = (Number(S.alerts.cooldownSec) || 0) * 1000;
-    if (S.lie.early === false || t - yolo.earlyAt < EARLY_GAP) return;
-    if (lastFired.has('lie') && t - lastFired.get('lie') < cd) return;
-    yolo.earlyAt = t; yolo.earlyN++;
-    if (S.alerts.soundSet !== 'none') playSound('lieSoon');
-    log(`거탐 같은 게 보여서 먼저 '띵' 했어요 (${score.toFixed(2)}) — 계속 떠 있으면 큰 알림이 와요`);
-  }
+  // 먼저 '띵'(39차)은 42차에 없앴어요 (사용자 12-17 "울리면 제대로 좀 울리지 울리다 만다고"): 헛것에 한 번만 울리고 끝나서 헷갈렸어요.
+  // 대신 위의 HIGH: 점수가 높은 건 1~2초 만에 바로 큰 알림이에요.
   function onLieResult(m, idx = 0) {
     const p = yolo.pending;
     if (!p || p.seq !== m.seq) { if (idx === 0 && (!p || p.need === 1)) yolo.busy = false; return; }
@@ -2246,8 +2237,6 @@
     const inGrace = src.mode === 'share' && src.startedAt && Date.now() - src.startedAt < LIE_GRACE_MS;
     if (inGrace && !yolo.active && best >= thr && !yolo.graceLogged) { yolo.graceLogged = true; log('화면 공유를 막 시작해서 거탐 알림은 잠깐 쉬어요 (접속 공지 창 같은 오탐 막기)'); }
     if (!inGrace) yolo.graceLogged = false;
-    // 이번에 새 자리에 처음 보인 후보면 확인을 기다리지 않고 먼저 '띵'
-    if (!inGrace && !stay && !yolo.active && best >= thr && yolo.tracks.some((t) => t.n === 1 && t.t0 === p.at)) lieEarly(best);
     if (!inGrace && stay) {
       yolo.active = true;
       yolo.tracks = [];
@@ -4384,6 +4373,29 @@ body.rune #fr{animation-name:fr}
   // ───────────────────────── data-bind ─────────────────────────
   function updShows() {
     for (const el of document.querySelectorAll('[data-show]')) el.textContent = fmtNum(getPath(S, el.dataset.show));
+    updQuick();
+  }
+  // 빠른 설정 줄 (사용자 12-17 "위에 보기 쉬운 원버튼클릭으로 세팅해놔 예를들어 소리 크게 작게"): 아래 설정과 같은 값을 바꿔요
+  const QVOL = { s: [0.35, false], m: [0.7, false], l: [1, false], x: [1, true] };
+  function updQuick() {
+    const q = $('quick');
+    if (!q) return;
+    for (const b of q.querySelectorAll('[data-qv]')) { const [v, l] = QVOL[b.dataset.qv]; b.classList.toggle('on', Math.abs(Number(S.alerts.volume) - v) < 0.03 && !!S.alerts.loud === l); }
+    for (const b of q.querySelectorAll('[data-qr]')) b.classList.toggle('on', Number(S.alerts.repeat) === Number(b.dataset.qr));
+    for (const b of q.querySelectorAll('[data-qt]')) { const on = !!getPath(S, b.dataset.qt); b.classList.toggle('on', on); b.classList.toggle('off', !on); b.textContent = `${b.dataset.name} ${on ? '켜짐' : '꺼짐'}`; }
+  }
+  function quickSet(p, v) { setPath(S, p, v); saveSettings(); bindAll(); onSettingChanged(p, v); }
+  function bindQuick() {
+    for (const b of document.querySelectorAll('#quick [data-qv]')) b.onclick = () => { const [v, l] = QVOL[b.dataset.qv]; quickSet('alerts.volume', v); quickSet('alerts.loud', l); playSound(soundOf('lie')); };
+    for (const b of document.querySelectorAll('#quick [data-qr]')) b.onclick = () => quickSet('alerts.repeat', Number(b.dataset.qr));
+    for (const b of document.querySelectorAll('#quick [data-qt]')) b.onclick = () => {
+      const on = !!getPath(S, b.dataset.qt);
+      if (on && !confirm(`${b.dataset.name}을 끌까요? 끄면 알림이 안 와요`)) return;
+      quickSet(b.dataset.qt, !on);
+      log(`${b.dataset.name}을 ${on ? '껐어요' : '켰어요'}`, on ? 'warn' : 'ok');
+    };
+    $('qTest').onclick = () => $('btnTestSound').click();
+    updQuick();
   }
   function bindAll() {
     for (const el of document.querySelectorAll('[data-bind]')) {
@@ -4528,6 +4540,7 @@ body.rune #fr{animation-name:fr}
     if ($('btnTestPopup')) $('btnTestPopup').onclick = () => { ensureAudio(); fireAlert('lie', 'test-popup', '알림 창 시험이에요 (클릭하면 닫혀요)', { force: true, noShot: true, noPhone: true }); if (!S.alerts.popup.enabled) openAlertWin('lie', '알림 창 시험이에요 (클릭하면 닫혀요)'); };
     if ($('btnCam')) $('btnCam').onclick = startCamera;
     $('btnStop').onclick = stopSource;
+    bindQuick();
     $('btnTestImg').onclick = () => { ensureAudio(); $('fileTestImg').value = ''; $('fileTestImg').click(); };
     $('fileTestImg').onchange = (e) => loadTestImage(e.target.files[0]);
     $('btnPip').onclick = openPip;

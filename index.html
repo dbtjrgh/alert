@@ -54,6 +54,11 @@ header .sp { flex: 1; }
 #ready .b.ok { color: var(--ok); } #ready .b.warn { color: var(--warn); border-color: #6b4a17; background: #2e2414; }
 #ready .b button { padding: 2px 8px; font-size: 12px; }
 #ready.allok { border-color: #1f5a40; }
+#quick { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 10px 16px 0; padding: 8px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); font-size: 14px; }
+#quick .t { font-weight: 700; }
+#quick .g { display: inline-flex; gap: 4px; align-items: center; }
+#quick button { padding: 4px 10px; }
+#quick button.off { color: var(--warn); border-color: #6b4a17; background: #2e2414; }
 .banner { margin: 12px 16px 0; padding: 10px 14px; border-radius: var(--radius); background: #3a2a12; border: 1px solid #6b4a17; color: #ffd9a0; }
 main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 16px; padding: 16px; }
 @media (max-width: 1100px) { main { grid-template-columns: 1fr; } }
@@ -120,6 +125,13 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
   <button id="btnPip" title="게임 위에 항상 떠 있는 가로 막대. 화면 위·아래 가장자리에 끌어다 두면 그 자리를 기억하고, 알림 때 막대 전체가 번쩍여요">알림 막대</button>
 </header>
 
+<div id="quick" title="자주 바꾸는 설정이에요. 누르면 바로 바뀌고 저장돼요 (아래 '알림 방법'의 같은 설정과 같아요)">
+  <span class="t">빠른 설정</span>
+  <span class="g">소리 <button data-qv="s" title="소리 크기 0.35">작게</button><button data-qv="m" title="소리 크기 0.7">보통</button><button data-qv="l" title="소리 크기 1">크게</button><button data-qv="x" title="소리 크기 1 + 소리 더 크게">최대</button></span>
+  <span class="g">울리는 횟수 <button data-qr="1">1번</button><button data-qr="3">3번</button><button data-qr="5">5번</button></span>
+  <button id="qTest" title="거탐 소리와 룬 소리를 한 번씩 들려줘요">소리 들어보기</button>
+  <span class="g"><button data-qt="lie.enabled" data-name="거탐 알림"></button><button data-qt="rules.rune.enabled" data-name="룬 알림"></button></span>
+</div>
 <div id="ready" title="사냥 전에 여기가 모두 초록이면 준비 끝이에요"><span class="t">준비 상태</span><span id="readyList"></span></div>
 <div id="mmPrompt" class="banner" hidden>
   <b>미니맵을 못 찾겠어요.</b> 1분 넘게 미니맵 안에서 내 캐릭터(노란 점)가 안 보였어요. 룬 알림이 안 울릴 수 있어요.
@@ -179,7 +191,6 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div class="hint">낮추면 더 잘 잡지만 오알림이 늘어요. 기본 0.45</div>
         <div class="row"><label>검사 간격(초)</label><input type="number" min="1" max="10" step="0.5" data-bind="lie.interval"></div>
         <div class="row"><label>연속 확인</label><input type="number" min="1" max="5" step="1" data-bind="lie.confirm"><span class="hint">번 + 같은 자리에 3초쯤 계속 떠 있으면 알림 (번쩍이는 스킬은 빼요)</span></div>
-        <div class="row"><label>처음 보이면 먼저 '띵'</label><input type="checkbox" data-bind="lie.early"><span class="hint">거탐 같은 게 보이자마자 짧게 한 번. 잘못 날 수도 있어요. 진짜면 곧 큰 알림이 와요</span></div>
         <div class="row"><label>입력 크기</label><select data-bind="lie.size"><option value="640">640 (빠름)</option><option value="800">800 (권장)</option><option value="960">960 (정밀)</option></select></div>
         <div class="row"><label>CPU 스레드</label><select data-bind="lie.threads"><option value="1">1</option><option value="2">2 (권장)</option><option value="4">4</option></select></div>
         <div class="row"><span class="lbl">최근 결과</span><span id="lieStat" class="stat">-</span></div>
@@ -346,6 +357,6 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 <footer>개인용 비공식 도구예요. 화면을 이 브라우저 안에서만 분석하고, 게임에 입력이나 클릭은 하지 않아요. 거탐은 알림이 오면 직접 풀어야 해요.</footer>
 
 <script src="js/glyph-ocr.js"></script>
-<script src="js/app.js?v=20261216024139"></script>
+<script src="js/app.js?v=20261217001923"></script>
 </body>
 </html>
