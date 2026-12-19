@@ -1021,6 +1021,108 @@
     return out;
   }
 
+  // ── PC 방송 룬 모양 검사 (44차, 사용자 12-19 "마을에만 있어도 자꾸 룬 알림", "사냥중에도 계속 울려") ──
+  // 색만 보면 마을의 분홍·보라 캡슐 NPC 아이콘, 다른 유저 점이 겹친 보라 테두리, 맵 장식(보라 꽃)까지 룬으로 봐요.
+  // 룬은 늘 같은 그림(보라 마름모 + 검은 테두리 + 회색 바깥 띠)이라, 방송 화질로 흐려진 그 그림과 얼마나 같은지(m)를 재요.
+  // 그림 4장 = 큰 룬(반지름 7)·작은 룬(반지름 5) × 방송 화질 2가지. 노트북 원본 사진(진짜 룬 140장)을 방송 화질로 바꿔 가운데 값으로 만들었어요.
+  // 실측(1080p·900p 방송 4가지): 큰 룬 m 최소 1.06 · 가짜는 m 이나 색·띠 밝기에서 전부 걸러짐 (가짜 후보 2,667개 중 통과 0)
+  const RUNE_T = [
+    [7, 'fnCEgmyHf2aCfmeChWeNfVuDe1mCfV2FhGWLgl+MhFyNi2CUkWWbi2GVg12NgF+IgmGNgFuOjV+boW+vrXe4oG2sjWCchFuOhGOQgmaTgV6RjF6Yo22xtn3Gu4DLtHzCom6zj1+cglqRgGWPeGuPeV2Pfl6RlW2ms3vEv4LPwYHPvoLNsXrDmWiqgFiQeFyFfm6NeG+Le2iMeV2KfVySlWmrsXnFvYHQvoLSu4DNr3nAmGmqfliQd1uJfmyOdm2HfW6NfmaQfl6Ril2en2u0snnGuoPOsHrEmmqwh1+dfVyRf2eSe26Mg22WgmWXg12VjF+gnWyxp3W7nWuwiF6ef1uVg2iYhHOZg2yZh2eXglyVg1mTh1uYhF6YgmGVgmaWgW+YhnGXgmORelWFdlGEeFyJgWmWgXKXf26LgWyOfmmLgWmPf2uNfXeHf3aMfXCJbnJ3'],
+    [7, 'hHiIfWaGYUhre2aGfFyIcUmAfVGJbUd6fV+KgFmOd0OGj1qmrW+8jVifdEWCfV2LgV+Tcj6Bl1Wru2/RxXXXvHPOklSic0WChGKQeWKMb0WBl1emvG3UzHHk0HHny3LhumrNklWmcUaAe2WLdG2BZ0t1hVWSuXLNzHLj027u1W7w0XHryHPfsm/GgVaUZkt0d3GGhpCUeHCBaU98fVORsWzEynLj0nDu0m7uz3HpyHberW3AgFKRY012fHSHiIWRi4mde2mIbkWHilOftmrQy3Lky3PnynPhsWjLh0+ba0h/f22QioSZjIScgGiPckSGilKjtm/MvnfWsGrHhFGdbkaFhW6Yi4KckH+dhGiUckeCglGamWiyfU+UbEmDhGiXlIemkYSjf2mQa0x+bUp8Z0h7fmuRkoajkIObemqJZlF0gHCNjIKch4WViYWViIaXdHmD'],
+    [5, 'hoyWk4+iVU9liH+bmpGqWlBne2qPWkxoioKWmIukZ0l6iWqarIO+nH2zYUhzi3ubm46oZkxxjGSdun/LuH3Iun7LpXm3YkRzkoSjhoGNYVVvfl6JqXm9woHXwILVxIPauoXJl2+kWENhi4OanpWtXE9thWCct3/NuYTOvYTUnneuYEFtlIejnIWrblOAj1+krn/CoG+ya0V6k3emn4uwYUd2gGCUYER0lYCmnpGyX1Jyk4Wnk4im'],
+    [5, 'a2Z4e2mPeWqKhG+Sf2uSgmqWf2WQf2OOgGqOe2mIgmaVjGucm3elkXKfhGKEf2eGiG2XgmOTi2ygoYC1rYq+roa9k3Sfel+GgmaNemeFf22ReFaGk3OusIvBso7Hr4/CnYKsd2SEcmB/gnuPgG+TeFuEgGqVpIOzso7Ao4q1h3KVc2GBenCHd2+De22NgG+RiHudgXSRdmuFeW2Ec25/cHKAcnGBbW2AcnCBbHKAdXuCcnWHYWd1'],
+  ].map(([R, b64]) => {
+    const M = [];
+    for (let y = -R; y <= R; y++) for (let x = -R + Math.abs(y); x <= R - Math.abs(y); x++) M.push([x, y]);
+    const u = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), t = new Float32Array(M.length * 5);
+    for (let i = 0; i < M.length; i++) { const r = u[i * 3], g = u[i * 3 + 1], b = u[i * 3 + 2]; t.set([r, g, b, Math.min(r, b) - g, r * 0.3 + g * 0.59 + b * 0.11], i * 5); }
+    return { R, M, t };
+  });
+  // 룬 앞을 가리는 점(내 노란 점, 다른 유저 빨간 점)은 빼고 비교해요
+  const dotPix = (R, G, B) => (R > 130 && G > 120 && B < Math.min(R, G) - 40) || (R > 140 && G < 110 && B < R - 45);
+  const shP = new Float32Array(113 * 5), shU = new Uint8Array(113);
+  // 회색 바깥 띠 밝기: 네 변 가운데 가장 어두운 변(g0)과 그다음(g1). 보라 꽃·배경은 띠가 없어서 어두워요
+  function runeRing(img, cx, cy, R) {
+    const { width: w, height: h, data: d } = img, q = [0, 0, 0, 0], c = [0, 0, 0, 0], r0 = R === 7 ? 6 : 5;
+    for (let y = -R; y <= R; y++) for (let x = -R; x <= R; x++) {
+      const m = Math.abs(x) + Math.abs(y), X = cx + x, Y = cy + y;
+      if (m < r0 || m > R || X < 0 || Y < 0 || X >= w || Y >= h) continue;
+      const j = (Y * w + X) * 4;
+      if (dotPix(d[j], d[j + 1], d[j + 2])) continue;
+      for (const k of [x >= 0 && y < 0 ? 0 : -1, x > 0 && y >= 0 ? 1 : -1, x <= 0 && y > 0 ? 2 : -1, x < 0 && y <= 0 ? 3 : -1]) if (k >= 0) { q[k] += d[j + 1]; c[k]++; }
+    }
+    const a = q.map((v, i) => [v, c[i]]).filter((v) => v[1] >= (R === 7 ? 5 : 3)).map((v) => v[0] / v[1]).sort((p, r) => p - r);
+    return [a[0] || 0, a[1] || 0];
+  }
+  // 후보 b 둘레 ±4칸에서 룬 그림과 가장 닮은 자리를 찾아요. small = 작은 룬도 볼지 (미니맵이 작은 아이콘일 때만)
+  function runeShape(img, b, small) {
+    const { width: w, height: h, data: d } = img, cx0 = Math.round((b.x0 + b.x1) / 2), cy0 = Math.round((b.y0 + b.y1) / 2);
+    const ncc = (x, y, z) => (x > 1 && y > 1 ? z / Math.sqrt(x * y) : 0);
+    const best = { 7: null, 5: null };
+    for (const { R, M, t } of RUNE_T) {
+      if (R === 5 && !small) continue;
+      const N = M.length;
+      for (let cy = cy0 - 4; cy <= cy0 + 4; cy++) for (let cx = cx0 - 4; cx <= cx0 + 4; cx++) {
+        let n = 0;
+        for (let i = 0; i < N; i++) {
+          const X = cx + M[i][0], Y = cy + M[i][1];
+          shU[i] = 0;
+          if (X < 0 || Y < 0 || X >= w || Y >= h) continue;
+          const j = (Y * w + X) * 4, r = d[j], g = d[j + 1], bb = d[j + 2], p = i * 5;
+          if (dotPix(r, g, bb)) continue;
+          shU[i] = 1; n++;
+          shP[p] = r; shP[p + 1] = g; shP[p + 2] = bb; shP[p + 3] = Math.min(r, bb) - g; shP[p + 4] = r * 0.3 + g * 0.59 + bb * 0.11;
+        }
+        if (n < N * 0.5) continue;
+        const V = [];
+        for (let c = 0; c < 5; c++) {
+          let a = 0, q = 0, aa = 0, qq = 0, aq = 0;
+          for (let i = 0; i < N; i++) if (shU[i]) { const u = shP[i * 5 + c], v = t[i * 5 + c]; a += u; q += v; aa += u * u; qq += v * v; aq += u * v; }
+          V.push([aa - a * a / n, qq - q * q / n, aq - a * q / n]);
+        }
+        // 색 모양 + 밝기 모양의 절반
+        const m = ncc(V[0][0] + V[1][0] + V[2][0], V[0][1] + V[1][1] + V[2][1], V[0][2] + V[1][2] + V[2][2]) + 0.5 * ncc(...V[4]);
+        if (best[R] && m <= best[R].m) continue;
+        let k = 0;
+        const c = [0, 0, 0], q = [0, 0, 0];
+        for (let i = 0; i < N; i++) if (shU[i] && Math.abs(M[i][0]) + Math.abs(M[i][1]) <= (R === 7 ? 2 : 1)) { k++; for (let e = 0; e < 3; e++) { c[e] += shP[i * 5 + e]; q[e] += t[i * 5 + e]; } }
+        best[R] = { m, R, cx, cy, gp: V[3][2] / V[3][1], dc: k ? Math.max(...[0, 1, 2].map((e) => Math.abs(c[e] - q[e]) / k)) : 999 };
+      }
+    }
+    let out = null;
+    for (const R of [7, 5]) {
+      const s = best[R];
+      if (!s) continue;
+      [s.g0, s.g1] = runeRing(img, s.cx, s.cy, R);
+      s.ok = R === 7 ? s.m >= 0.98 && s.gp >= 0.35 && s.dc <= 42 && s.g0 >= 60 && s.g1 >= 66
+        : s.m >= 0.88 && s.gp >= 0.2 && s.dc <= 32 && s.g0 >= 70 && s.g1 >= 78;
+      if (!out || (s.ok && !out.ok)) out = s;
+    }
+    return out || { m: 0, ok: false };
+  }
+  // 미니맵 아이콘이 큰 모드인지: 내 캐릭터 노란 점 폭이 큰 모드 8~10칸, 작은 모드 4~6칸 (실측). 큰 모드에선 작은 룬 그림을 안 봐요
+  // (마을의 보라 역삼각형 NPC 가 작은 룬과 닮았어요)
+  function noteDotSize(img, now) {
+    const { width: w, height: h, data: d } = img, m = new Uint8Array(w * h), st = [];
+    for (let i = 0, j = 0; i < m.length; i++, j += 4) { const R = d[j], G = d[j + 1], B = d[j + 2]; if (R >= 150 && G >= 135 && B <= 120 && R - B >= 70 && G - B >= 55 && Math.abs(R - G) < 60) m[i] = 1; }
+    for (let s = 0; s < m.length; s++) {
+      if (m[s] !== 1) continue;
+      let x0 = w, x1 = 0, y0 = h, y1 = 0, a = 0;
+      st.push(s); m[s] = 2;
+      while (st.length) {
+        const p = st.pop(), x = p % w, y = (p - x) / w;
+        a++;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        if (x + 1 < w && m[p + 1] === 1) { m[p + 1] = 2; st.push(p + 1); }
+        if (x > 0 && m[p - 1] === 1) { m[p - 1] = 2; st.push(p - 1); }
+        if (y + 1 < h && m[p + w] === 1) { m[p + w] = 2; st.push(p + w); }
+        if (y > 0 && m[p - w] === 1) { m[p - w] = 2; st.push(p - w); }
+      }
+      const bw = x1 - x0 + 1, bh = y1 - y0 + 1, big = Math.max(bw, bh);
+      if (a >= 8 && bw / bh > 0.7 && bw / bh < 1.43 && a / (bw * bh) > 0.6 && big >= 7 && big <= 11) { mm.bigDotAt = now; return; }
+    }
+  }
+
   // 템플릿(T, tw×th)과 이미지(I, iw×ih)의 (x0,y0) 위치 NCC
   function nccAt(I, iw, ih, x0, y0, T, tw, th) {
     const n = tw * th;
@@ -1055,11 +1157,72 @@
 
   function isIgnored(blob) {
     for (const ig of ignoreList) {
-      if (hamming(ig.hash, mm.hash) > 10) continue;
+      if (hamming(ig.hash, mm.hash) > 10 || (ig.sig && mmStream())) continue; // 맵 이름까지 기억한 것은 아래에서 맵 이름으로 봐요
       for (const [x, y] of ig.pts) if (Math.hypot(blob.cx - x, blob.cy - y) <= 4) return true;
     }
-    return false;
+    // PC 방송 (44차, 사용자 12-19 "오알림이라고 하면 좀 그건 안되게끔"): 위의 미니맵 그림 값(hash)은 뒤 배경이 비쳐서 같은 맵에서도 크게
+    // 바뀌어 눌러도 또 울렸어요 → 맵 이름 글자로 맵을 알아보고, 그 자리는 안 울려요. 움직이는 것도 있으니 같은 맵에서 그만큼 흐릿한 모양도 안 울려요.
+    // 누른 것보다 룬 그림과 훨씬 닮았으면(0.15 넘게) 진짜 룬일 수 있어서 울려요
+    if (!mmStream() || !mm.roi) return false;
+    const [ax, ay] = runePos(blob, mm.roi), m = blob.sh ? blob.sh.m : 0;
+    const hit = (ig) => (ig.abs.some(([x, y]) => Math.hypot(ax - x, ay - y) <= 6) ? m < ig.m + 0.15 : m <= Math.min(1.12, ig.m + 0.03));
+    return runeMute.some(hit) || ignoreHere().some(hit);
   }
+  // 미니맵 속 자리 → 화면 자리 (1080 높이 기준). 미니맵 영역이 다시 맞춰져도 같은 자리로 봐요
+  function runePos(b, roi) {
+    const k0 = src.h / 1080, k = k0 > 1.15 ? k0 : 1;
+    const c = b.sh && b.sh.ok ? b.sh : b; // 일부가 가려져도 안 흔들리게 룬 그림을 맞춘 가운데
+    return [roi.x / k + c.cx, roi.y / k + c.cy];
+  }
+  let runeMute = []; // 이번 맵에 있는 동안 [오알림] 누른 것 (맵 이름 글자가 안 보여도 바로 조용해지게)
+  let igCache = { sig: null, n: -1, list: [] };
+  // 지금 맵에서 예전에 [오알림] 누른 것들 (맵이 바뀌거나 목록이 바뀔 때만 다시 골라요)
+  function ignoreHere() {
+    const sig = mapNow.cur;
+    if (!sig) return [];
+    if (igCache.sig !== sig || igCache.n !== ignoreList.length) {
+      igCache = { sig, n: ignoreList.length, list: ignoreList.filter((ig) => ig && ig.sig && Array.isArray(ig.abs) && sigDiff(sigOpen(ig.sig), sig) <= 0.45) };
+    }
+    return igCache.list;
+  }
+  // 지금 맵의 이름 글자. trackMap 은 글자가 또렷할 때(속 찬 정도 0.15 이하)만 맵 이동으로 쳐서, 이름이 굵게 보이는 맵으로 옮기면
+  // 앞 맵에서 누른 오알림이 그대로 남아 같은 자리의 진짜 룬을 막았어요 (44차 시험에서 찾음) → 1초마다 따로 보고, 새 이름이 3번 이어지면 새 맵
+  const mapNow = { cur: null, pend: null, n: 0, at: 0 };
+  function noteMapName(now) {
+    const t = mm.title;
+    if (now - mapNow.at < 1000 || !t || t.n < 30 || t.solid > 0.35) return;
+    mapNow.at = now;
+    const s = mapSig(t);
+    if (!mapNow.cur) { mapNow.cur = s; return; }
+    if (sigDiff(s, mapNow.cur) <= 0.45) { mapNow.pend = null; return; }
+    if (!mapNow.pend || sigDiff(s, mapNow.pend) > 0.45) { mapNow.pend = s; mapNow.n = 1; mapNow.pendAt = now; return; }
+    if (++mapNow.n < 3) return;
+    mapNow.cur = s; mapNow.pend = null; runeMute = [];
+    // 새 이름을 확인하기 전에 이미 새 맵에서 본 룬은 새 맵 것으로 (안 그러면 같은 룬이 두 번 울려요)
+    for (const m of mm.rune.mem || []) if (m.at >= mapNow.pendAt - 3000) m.sig = s;
+  }
+  // 맵 이름 글자를 2칸 격자로 줄인 모양. 실측(방송 화질 344장): 같은 맵 0~0.30, 다른 맵 0.65 이상 → 0.45
+  function mapSig(t) {
+    const s = src.h / 1080, gw = Math.floor(t.w / s / 2), gh = Math.floor(t.h / s / 2), g = new Uint8Array(gw * gh);
+    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+      let c = 0, n = 0;
+      for (let Y = Math.round(y * 2 * s); Y < Math.round((y + 1) * 2 * s) && Y < t.h; Y++) for (let X = Math.round(x * 2 * s); X < Math.round((x + 1) * 2 * s) && X < t.w; X++) { n++; c += t.m[Y * t.w + X]; }
+      g[y * gw + x] = n && c / n >= 0.3 ? 1 : 0;
+    }
+    return { gw, gh, g };
+  }
+  function sigDiff(a, b) {
+    const W = Math.min(a.gw, b.gw), H = Math.min(a.gh, b.gh);
+    let best = 1;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      let x = 0, u = 0;
+      for (let y = 1; y < H - 1; y++) for (let q = 1; q < W - 1; q++) { const p = a.g[y * a.gw + q], r = b.g[(y + dy) * b.gw + q + dx]; if (p | r) { u++; if (p !== r) x++; } }
+      if (u >= 10) best = Math.min(best, x / u);
+    }
+    return best;
+  }
+  const sigPack = (s) => { const u = new Uint8Array(Math.ceil(s.g.length / 8)); s.g.forEach((v, i) => { if (v) u[i >> 3] |= 1 << (i & 7); }); return { gw: s.gw, gh: s.gh, b: btoa(String.fromCharCode(...u)) }; };
+  const sigOpen = (p) => { const u = Uint8Array.from(atob(p.b), (c) => c.charCodeAt(0)), g = new Uint8Array(p.gw * p.gh); for (let i = 0; i < g.length; i++) g[i] = (u[i >> 3] >> (i & 7)) & 1; return { gw: p.gw, gh: p.gh, g }; };
 
   // 마름모 모양 점수 (예전 알리미 기준: 채움률 0.33~0.72, 마름모와 겹침 비율)
   function diamondScore(img, b, rule) {
@@ -1088,7 +1251,7 @@
     mapHash: mm.hash, roi: mm.roi && { x: mm.roi.x, y: mm.roi.y, w: mm.roi.w, h: mm.roi.h },
     blobs: blobMeta(mm.rune.passed || []), cands: blobMeta(mm.rune.cands || []), color: S.rules.rune.color, tol: S.rules.rune.tol, match: S.rules.rune.match,
   });
-  const blobMeta = (bs) => bs.map((b) => ({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, area: b.area, cx: Math.round(b.cx * 100) / 100, cy: Math.round(b.cy * 100) / 100, p: b.prob == null ? undefined : Math.round(b.prob * 1000) / 1000 }));
+  const blobMeta = (bs) => bs.map((b) => ({ x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1, area: b.area, cx: Math.round(b.cx * 100) / 100, cy: Math.round(b.cy * 100) / 100, p: b.prob == null ? undefined : Math.round(b.prob * 1000) / 1000, sh: b.sh ? Math.round(b.sh.m * 100) / 100 : undefined }));
 
   // 맵 이름 글자 (미니맵 바로 위의 흰 글씨 "지역 / 맵 이름") 모양.
   // 예전엔 미니맵 그림의 모양 값으로 맵 이동을 봤는데, 미니맵이 반투명이라 뒤의 게임 화면이 비쳐서
@@ -1116,7 +1279,7 @@
       const i = y * w + x;
       if (m[i] && m[i - 1] && m[i + 1] && m[i - w] && m[i + w]) inner++;
     }
-    return { m, n, solid: n ? inner / n : 0 };
+    return { m, n, w, h, solid: n ? inner / n : 0 };
   }
   function maskDiff(a, b) {
     if (!a || !b || a.m.length !== b.m.length) return 1;
@@ -1143,8 +1306,24 @@
     m.title = t; m.stableSince = now; m.pending = 0;
   }
 
+  // PC 방송에서 이미 알린 룬 기억 (44차, 사용자 12-19 "룬 한번 감지되고 나서 계속 울려"): 캐릭터·데미지 숫자에 가려 2초 넘게 안 보였다가
+  // 다시 보이면 예전엔 새 룬으로 보고 또 '룬이 생겼어요'를 울렸어요 → 같은 맵·같은 자리면 이어진 룬으로 보고 '안 먹으면 다시 알림' 간격만 지켜요.
+  // 3분 넘게 안 보였으면 새 룬으로 봐요 (먹은 뒤 같은 자리에 새로 생긴 룬은 놓치지 않게)
+  const RUNE_SAME_MS = 180000;
+  function runeSee(b, roi, now) {
+    const rs = mm.rune, [x, y] = runePos(b, roi);
+    rs.mem = (rs.mem || []).filter((m) => now - m.last <= RUNE_SAME_MS);
+    const sig = mapNow.cur; // 맵 이름도 같아야 같은 룬 (다른 맵의 같은 자리는 새 룬)
+    let m = rs.mem.find((q) => Math.abs(q.x - x) < 8 && Math.abs(q.y - y) < 8 && (!q.sig || !sig || q.sig === sig || sigDiff(q.sig, sig) <= 0.45));
+    if (!m) { m = { x, y, sig, at: now, last: now, alertAt: 0, quiet: false }; rs.mem.push(m); }
+    m.last = now; m.sig = m.sig || sig;
+    return m;
+  }
+
   function decideRune(passed, ctx) {
     const rr = S.rules.rune, rs = mm.rune;
+    const mems = mmStream() && ctx.roi ? passed.map((b) => runeSee(b, ctx.roi, Date.now())) : [];
+    const told = () => { for (const m of mems) { m.alertAt = Date.now(); m.quiet = rs.quiet; } };
     rs.passed = passed;
     if (passed.length) { rs.hits++; rs.miss = 0; } else { rs.miss++; rs.hits = 0; }
     // PC 방송만: 같은 자리에서 최근 10초 안에 confirm 번 보이면 연속이 아니어도 확정해요.
@@ -1159,28 +1338,39 @@
         const n = rs.seen.filter((p) => Math.abs(p.x - b.cx) < 8 && Math.abs(p.y - b.cy) < 8).length;
         if (n > rs.hits) rs.hits = n;
       }
+      // 룬이 '있음'인 동안 아직 안 알린 자리에 룬이 보이면(맵을 바로 옮겼거나, 앞의 것이 헛알림) 새 룬으로 알려요. 예전엔 앞 룬이
+      // 2초 동안 안 보이기 전까지 새 룬이 조용했어요 (44차 시험: 헛알림 중에 뜬 진짜 룬이 안 울림)
+      if (rs.active) {
+        const i = mems.findIndex((m) => !m.alertAt);
+        if (i >= 0 && rs.seen.filter((p) => Math.abs(p.x - passed[i].cx) < 8 && Math.abs(p.y - passed[i].cy) < 8).length >= rr.confirm) { rs.active = false; rs.hits = Math.max(rs.hits, rr.confirm); }
+      }
     }
-    const arrive = (Number(rr.arriveSec) || 0) * 1000;
-    if (rs.hits >= rr.confirm && !rs.active) {
+    const arrive = (Number(rr.arriveSec) || 0) * 1000, arrived = arrive > 0 && mm.map.leftAt && Date.now() - mm.map.leftAt < arrive;
+    if (rs.hits >= rr.confirm && !rs.active && mems.length && mems.every((m) => m.alertAt)) {
+      rs.active = true; rs.quiet = mems[0].quiet || !!arrived; rs.lastAlert = Math.max(...mems.map((m) => m.alertAt));
+      if (!mems[0].back) { mems[0].back = true; log('가려졌던 룬이 다시 보여요 (이미 알린 룬)'); }
+    } else if (rs.hits >= rr.confirm && !rs.active) {
       // 맵에 들어온 직후(arriveSec) 보인 룬도 처음 한 번은 꼭 알려요 (사용자 12-11: "처음 한번은 울려야지 처음 들어와서 본 룬인데
       // 이미 있던룬인지 니가 어떻게 아는데?" — 예전엔 조용히 '있음'만 표시해서, 맵 이동을 잘못 본 사냥 중 룬이 빨갛게만 뜨고 안 울렸어요).
       // 그 룬은 예전처럼 60초 다시 알림만 안 해요(quiet)
       rs.active = true;
-      rs.quiet = !!(arrive > 0 && mm.map.leftAt && Date.now() - mm.map.leftAt < arrive);
+      rs.quiet = !!arrived;
       const snapBlobs = passed.map((b) => ({ ...b }));
       const snapCands = blobMeta(rs.cands);
       const sample = () => saveSample('minimap', 'rune_detected', minimapBlob(ctx.img), { mapHash: ctx.hash, roi: ctx.roi, blobs: blobMeta(snapBlobs), cands: snapCands, color: rr.color, tol: rr.tol, match: rr.match });
-      fireAlert('rune', 'rune', '룬이 생겼어요', { feedback: 'rune', sample, mmImg: ctx.img, blobs: snapBlobs, hash: ctx.hash });
+      // 재알림 대기(30초) 때문에 못 울렸으면 '알림'으로 안 쳐서, 대기가 끝나면 울려요 (PC)
+      if (fireAlert('rune', 'rune', '룬이 생겼어요', { feedback: 'rune', sample, mmImg: ctx.img, blobs: snapBlobs, hash: ctx.hash, roi: ctx.roi })) told();
       rs.lastAlert = Date.now();
     } else if (rs.active && !rs.quiet && passed.length && rr.repeatSec > 0 && Date.now() - (rs.lastAlert || 0) >= Math.max(10, rr.repeatSec) * 1000) {
       // 예전 알리미처럼: 룬을 안 먹고 있으면 다시 알려요
-      rs.lastAlert = Date.now();
+      rs.lastAlert = Date.now(); told();
       const snapBlobs = passed.map((b) => ({ ...b }));
-      fireAlert('rune', 'rune-again', '룬을 아직 안 먹었어요', { force: true, feedback: 'rune', mmImg: ctx.img, blobs: snapBlobs, hash: ctx.hash });
+      fireAlert('rune', 'rune-again', '룬을 아직 안 먹었어요', { force: true, feedback: 'rune', mmImg: ctx.img, blobs: snapBlobs, hash: ctx.hash, roi: ctx.roi });
     }
     if (rs.active && rs.miss >= rr.clear) { rs.active = false; rs.quiet = false; log('룬이 사라졌어요'); }
     const probs = passed.length && passed[0].prob != null ? ` · 모델 ${Math.max(...passed.map((b) => b.prob)).toFixed(2)}` : '';
-    $('runeStat').textContent = `후보 ${rs.cands.length} · 통과 ${passed.length}${probs}`;
+    const shs = rs.cands.filter((b) => b.sh).map((b) => b.sh.m);
+    $('runeStat').textContent = `후보 ${rs.cands.length} · 통과 ${passed.length}${probs}${shs.length ? ` · 모양 ${Math.max(...shs).toFixed(2)}` : ''}`;
   }
 
   // ── 룬 저주 문구 (사용자 12-09: "룬 저주 뜨는거 ... 그거 뜰땐 무조건 바로 알려주는식으로", 일퀘 쿨타임은 똑같이) ──
@@ -1691,7 +1881,15 @@
       // 숫자가 비쳐서 진짜 룬이 '후보 1 · 통과 0'으로 떨어졌어요(저장 사진 18:21:39·18:22:40). 11-30부터 저장된 미니맵 445장 중
       // 후보가 잡힌 건 그 진짜 룬 2장뿐이라 색·크기·연속 확인만으로 충분해요. 설정의 '아이콘 모양으로도 거르기'(iconGate)로 다시 켤 수 있어요
       const useIcon = runeIcon && rx.match !== 'stream' && rr.iconGate === true;
-      const pre = rs.cands.filter((b) => !isIgnored(b)
+      if (rx.match === 'stream') {
+        const now = Date.now(), dk = `${r.x},${r.y},${r.w},${r.h}`;
+        if (mm.dotRoi !== dk) { mm.dotRoi = dk; mm.bigDotAt = 0; } // 미니맵 자리가 바뀌면(맵 이동) 아이콘 크기를 새로 봐요
+        noteDotSize(img, now);
+        noteMapName(now);
+        const small = !(mm.bigDotAt && now - mm.bigDotAt < 60000);
+        for (const b of rs.cands) b.sh = runeShape(img, b, small);
+      }
+      const pre = rs.cands.filter((b) => (!b.sh || b.sh.ok) && !isIgnored(b)
         && (!rr.shape || b.ring || (b.shape = diamondScore(img, b, rr)) >= 0.7)
         // 그림 대조를 안 할 땐 점수는 기록만 하고 거르지 않아요 (예전엔 0 미만이면 떨어졌어요 — 반투명 미니맵에선 음수도 나와요)
         && ((b.ncc = verifyIcon(b)) >= rr.verify || !useIcon));
@@ -2931,6 +3129,7 @@
   // PC 의 우리 서버(serve.ps1, localhost)로 열었을 때만 쓰는 기능들: 테두리 깜빡임·사진 파일 저장·단축키·모델 업데이트.
   // 웹사이트(깃허브 페이지)로 열면 PC 에 우리 프로그램이 없으니 아예 묻지 않아요.
   const LOCAL_SERVER = location.protocol !== 'file:' && /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  if (!LOCAL_SERVER) document.documentElement.classList.add('web'); // 웹사이트에선 안 되는 설정 칸(.localOnly)을 숨겨요 (사용자 12-19)
   async function checkFlash() {
     const el = $('flashState'), el2 = $('shotState');
     if (location.protocol === 'file:') { el.textContent = 'start.bat으로 열어야 돼요'; el2.textContent = 'start.bat으로 열어야 돼요'; return; }
@@ -3282,7 +3481,16 @@ body.rune #fr{animation-name:fr}
         relabelSample(opts.sampleP, 'rune_false');
         const pts = (opts.blobs || []).map((b) => [Math.round(b.cx * 10) / 10, Math.round(b.cy * 10) / 10]);
         if (pts.length) {
-          ignoreList.push({ hash: opts.hash, pts });
+          const ig = { hash: opts.hash, pts };
+          if (mmStream() && opts.roi) {
+            // PC: 맵 이름·화면 자리·모양 점수도 같이 기억하고, 지금 울리던 것은 바로 멈춰요 (isIgnored 설명 참고)
+            ig.abs = opts.blobs.map((b) => runePos(b, opts.roi).map((v) => Math.round(v * 10) / 10));
+            ig.m = Math.round(Math.max(...opts.blobs.map((b) => (b.sh ? b.sh.m : 0))) * 100) / 100;
+            runeMute.push({ abs: ig.abs, m: ig.m });
+            if (mapNow.cur) ig.sig = sigPack(mapNow.cur);
+            Object.assign(mm.rune, { active: false, hits: 0, seen: [] });
+          }
+          ignoreList.push(ig);
           while (ignoreList.length > 200) ignoreList.shift();
           saveIgnore();
           updIgnoreState();

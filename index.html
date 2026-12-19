@@ -54,6 +54,7 @@ header .sp { flex: 1; }
 #ready .b.ok { color: var(--ok); } #ready .b.warn { color: var(--warn); border-color: #6b4a17; background: #2e2414; }
 #ready .b button { padding: 2px 8px; font-size: 12px; }
 #ready.allok { border-color: #1f5a40; }
+.web .localOnly { display: none; }
 #quick { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; margin: 10px 16px 0; padding: 8px 12px; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line); font-size: 14px; }
 #quick .t { font-weight: 700; }
 #quick .g { display: inline-flex; gap: 4px; align-items: center; }
@@ -134,8 +135,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 </div>
 <div id="ready" title="사냥 전에 여기가 모두 초록이면 준비 끝이에요"><span class="t">준비 상태</span><span id="readyList"></span></div>
 <div id="mmPrompt" class="banner" hidden>
-  <b>미니맵을 못 찾겠어요.</b> 1분 넘게 미니맵 안에서 내 캐릭터(노란 점)가 안 보였어요. 룬 알림이 안 울릴 수 있어요.
-  아래 <b>[미니맵 지정]</b>을 누르고, 미리보기 화면의 미니맵을 네모로 드래그해 주세요.
+  <b>미니맵을 못 찾겠어요.</b> 룬 알림이 안 울릴 수 있어요. <b>[미니맵 지정]</b>을 누르고 미리보기의 미니맵을 네모로 드래그하세요.
   <span style="display:inline-flex;gap:8px;margin-left:8px"><button id="btnMmPromptSet" class="primary">미니맵 지정</button><button id="btnMmPromptLater">괜찮아요</button></span>
 </div>
 
@@ -164,7 +164,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
 
     <div class="previewWrap">
       <canvas id="preview" width="960" height="540"></canvas>
-      <div id="previewEmpty">위의 <b>화면 공유 시작</b>을 누르세요. 기본은 <b>전체 화면</b>이에요 (게임 창을 따로 고르지 않아요).<br>권장 해상도: 1920×1080</div>
+      <div id="previewEmpty"><b>화면 공유 시작</b>을 누르세요 (권장 1920×1080)</div>
     </div>
     <div class="toolbar">
       <label title="웹 디스코드 탭을 볼 때(메인 컴) 그 안의 방송 화면만 잘라서 봐요. 노트북과 같은 좌표가 돼서 미니맵 영역을 다시 안 맞춰도 돼요">방송 부분만 보기 <select data-bind="stream.crop"><option value="auto">자동 (탭 공유일 때)</option><option value="on">늘 켜기</option><option value="off">끄기</option></select></label>
@@ -184,21 +184,20 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div class="row"><label>감지 켜기</label><input type="checkbox" data-bind="lie.enabled"></div>
         <div class="row"><label>모델</label><select data-bind="lie.model" id="selLieModel"><option value="lie_all_int8.onnx">합친 모델 (기본 + 새 유형, 추천)</option><option value="lie_int8.onnx">기본 (YOLOv8m)</option><option value="lie_n_int8.onnx">우리 모델 (직접 학습)</option></select></div>
         <div class="row"><span class="lbl">모델 상태</span><span id="modelState" class="stat">불러오는 중…</span></div>
-        <div class="row"><span class="lbl">모델 업데이트</span><span id="updState" class="stat">확인 중…</span><button class="small" id="btnUpdNow">지금 확인</button></div>
-        <div class="row"><label>클릭형 글씨로도 알리기</label><input type="checkbox" data-bind="lie.click"><span class="hint">'2번 클릭하세요' 기운 금색 글씨가 같은 자리에 2초 보이면 알림 (AI가 놓친 클릭형 거탐용)</span></div>
+        <div class="row localOnly"><span class="lbl">모델 업데이트</span><span id="updState" class="stat">확인 중…</span><button class="small" id="btnUpdNow">지금 확인</button></div>
+        <div class="row"><label>클릭형 글씨로도 알리기</label><input type="checkbox" data-bind="lie.click"><span class="hint">AI가 놓친 클릭형 거탐용</span></div>
         <div class="row"><label>새 유형 모델 같이</label><input type="checkbox" data-bind="lie.extra"><span id="lieExtraState" class="stat">확인 중…</span></div>
         <div class="row"><label>기준 점수</label><input class="grow" type="range" min="0.2" max="0.9" step="0.05" data-bind="lie.threshold"><span class="val" data-show="lie.threshold"></span></div>
-        <div class="hint">낮추면 더 잘 잡지만 오알림이 늘어요. 기본 0.45</div>
+        <div class="hint">낮추면 더 잘 잡고 오알림도 늘어요 (기본 0.45)</div>
         <div class="row"><label>검사 간격(초)</label><input type="number" min="1" max="10" step="0.5" data-bind="lie.interval"></div>
-        <div class="row"><label>연속 확인</label><input type="number" min="1" max="5" step="1" data-bind="lie.confirm"><span class="hint">번 + 같은 자리에 3초쯤 계속 떠 있으면 알림 (번쩍이는 스킬은 빼요)</span></div>
+        <div class="row"><label>연속 확인</label><input type="number" min="1" max="5" step="1" data-bind="lie.confirm"><span class="hint">번 (점수 0.9 넘으면 더 빨리 알림)</span></div>
         <div class="row"><label>입력 크기</label><select data-bind="lie.size"><option value="640">640 (빠름)</option><option value="800">800 (권장)</option><option value="960">960 (정밀)</option></select></div>
         <div class="row"><label>CPU 스레드</label><select data-bind="lie.threads"><option value="1">1</option><option value="2">2 (권장)</option><option value="4">4</option></select></div>
         <div class="row"><span class="lbl">최근 결과</span><span id="lieStat" class="stat">-</span></div>
         <div class="row"><span class="lbl">감시 영역</span><span id="lieRoiState" class="stat">전체 화면</span><button class="small" id="btnLieRoiClear">전체 화면으로</button></div>
         <div class="row"><span class="lbl">오알림 자리</span><span id="lieIgnoreState" class="stat">0개</span><button class="small" id="btnLieIgnoreClear">초기화</button></div>
-        <div class="hint">알림에서 <b>오알림</b>을 누르면 그 자리를 기억해요. 같은 자리에 낮은 점수(0.75 미만)로 다시 잡히면 빼요. 높은 점수는 그대로 알려요.</div>
-        <div class="row"><span class="lbl">게임 중 단축키</span><span id="hotkeyState" class="stat">확인 중…</span></div>
-        <div class="hint">게임 화면에서 <b>Ctrl + Alt</b>를 같이 <b>1초</b> 꾹 누르면 위 버튼과 같아요 (1.5초 간격 3장 저장, 짧은 확인음). 키를 막거나 게임에 입력을 보내지 않아요.</div>
+        <div class="hint"><b>오알림</b>을 누른 자리는 낮은 점수(0.75 미만)면 안 알려요.</div>
+        <div class="row localOnly"><span class="lbl">게임 중 단축키</span><span id="hotkeyState" class="stat">확인 중…</span></div>
       </div>
     </details>
 
@@ -206,9 +205,9 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
       <summary>미니맵 (룬 · 다른 유저)</summary>
       <div class="body">
         <div class="row"><span class="lbl">미니맵 영역</span><span id="mmState" class="stat">지정 안 함</span></div>
-        <div class="row"><label title="맵마다 미니맵 크기가 달라요. 미니맵 둘레 흰 테두리를 찾아서 맵이 바뀌어도 영역을 저절로 맞춰요. 직접 지정하면 꺼져요"><input type="checkbox" data-bind="minimap.auto"> 미니맵 자동 맞추기 (맵이 바뀌어도 저절로)</label></div>
+        <div class="row"><label title="맵마다 미니맵 크기가 달라요. 미니맵 둘레 흰 테두리를 찾아서 맵이 바뀌어도 영역을 저절로 맞춰요. 직접 지정하면 꺼져요"><input type="checkbox" data-bind="minimap.auto"> 미니맵 자동 맞추기</label></div>
         <canvas id="mmZoom" width="240" height="120"></canvas>
-        <div class="hint">확대된 미니맵에서 <b>색 찍기</b>를 누르고 아이콘 정가운데를 클릭하면 그 색을 기준으로 잡아요.</div>
+        <div class="hint"><b>색 찍기</b>를 누르고 미니맵의 아이콘 가운데를 클릭하세요.</div>
 
         <div class="card">
           <h4><input type="checkbox" data-bind="rules.rune.enabled"> 룬 <span class="swatch" id="swRune"></span><button class="small" data-pick="rune">색 찍기</button><span id="runeStat" class="stat"></span></h4>
@@ -216,13 +215,13 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
           <div class="row"><label>색 오차</label><input class="grow" type="range" min="4" max="60" step="1" data-bind="rules.rune.tol"><span class="val" data-show="rules.rune.tol"></span></div>
           <div class="row"><label>크기(픽셀 수)</label><input type="number" min="1" max="999" data-bind="rules.rune.minArea"> ~ <input type="number" min="2" max="2000" data-bind="rules.rune.maxArea"></div>
           <div class="row"><label>연속 확인</label><input type="number" min="1" max="20" data-bind="rules.rune.confirm"><span class="hint">회 (0.25초마다 검사)</span></div>
-          <div class="row"><label>안 먹으면 다시 알림</label><input type="number" min="0" max="600" step="5" data-bind="rules.rune.repeatSec"><span class="hint">초마다 (0이면 끔, 최소 10초)</span></div>
-          <div class="row"><label>맵 이동 직후 룬</label><input type="number" min="0" max="120" step="5" data-bind="rules.rune.arriveSec"><span class="hint">초 안에 보이면 안 울림 (일퀘로 맵 옮길 때 이미 있던 룬. 0이면 끔)</span></div>
-          <div class="row"><label>룬 저주 문구</label><input type="checkbox" data-bind="rules.rune.curse"><span id="curseStat" class="stat"></span><span class="hint">화면 위쪽 보라 상자가 뜨면 바로 알림 (맵 이동 직후는 위와 같이 안 울림)</span></div>
+          <div class="row"><label>안 먹으면 다시 알림</label><input type="number" min="0" max="600" step="5" data-bind="rules.rune.repeatSec"><span class="hint">초마다 (0 = 끔)</span></div>
+          <div class="row"><label>맵 이동 직후 룬</label><input type="number" min="0" max="120" step="5" data-bind="rules.rune.arriveSec"><span class="hint">초 안에 본 룬은 한 번만 알림 (0 = 끔)</span></div>
+          <div class="row"><label>룬 저주 문구</label><input type="checkbox" data-bind="rules.rune.curse"><span id="curseStat" class="stat"></span><span class="hint">보라 상자가 뜨면 바로 알림 (맵 이동 직후는 빼고)</span></div>
           <div class="row"><span class="lbl">아이콘 학습</span><span id="runeIconState" class="stat">없음</span><button class="small" id="btnRuneIconClear">초기화</button></div>
-          <div class="row"><label>아이콘 모양으로도 거르기</label><input type="checkbox" data-bind="rules.rune.iconGate"><span class="hint">기본 꺼짐 (미니맵이 반투명이라 진짜 룬을 떨어뜨렸어요). 엉뚱한 룬 알림이 잦을 때만 켜세요</span></div>
+          <div class="row"><label>아이콘 모양으로도 거르기</label><input type="checkbox" data-bind="rules.rune.iconGate"><span class="hint">진짜 룬을 놓칠 수 있어 기본은 꺼짐</span></div>
           <div class="row"><label>아이콘 일치 기준</label><input class="grow" type="range" min="0.3" max="0.9" step="0.05" data-bind="rules.rune.verify"><span class="val" data-show="rules.rune.verify"></span></div>
-          <div class="row"><label>마름모 모양 검사</label><input type="checkbox" data-bind="rules.rune.shape"><span class="hint">룬은 마름모, 내 캐릭터 점은 동그라미라 걸러져요</span></div>
+          <div class="row"><label>마름모 모양 검사</label><input type="checkbox" data-bind="rules.rune.shape"><span class="hint">동그란 점을 걸러요</span></div>
           <div class="row"><label>우리 모델로 확인</label><input type="checkbox" data-bind="rules.rune.cnn"><span id="runeCnnState" class="stat">확인 중…</span></div>
           <div class="row"><label>우리 모델 기준</label><input class="grow" type="range" min="0.2" max="0.95" step="0.05" data-bind="rules.rune.cnnThr"><span class="val" data-show="rules.rune.cnnThr"></span></div>
           <div class="row"><span class="lbl">무시한 자리</span><span id="ignoreState" class="stat">0개</span><button class="small" id="btnIgnoreClear">초기화</button></div>
@@ -240,7 +239,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
     <details>
       <summary>이미지 감지 (버프 · 새 거탐 유형 등)</summary>
       <div class="body">
-        <div class="hint">화면의 일부를 잘라 등록하면, 그 그림이 <b>나타날 때</b>(예: 새 거탐 창) 또는 <b>사라질 때</b>(예: 도핑 버프 아이콘) 알려요. 해상도가 바뀌면 다시 등록해야 해요.</div>
+        <div class="hint">등록한 그림이 <b>나타나거나 사라질 때</b> 알려요. 해상도가 바뀌면 다시 등록하세요.</div>
         <div class="row"><button id="btnCrop2">화면에서 잘라 등록</button></div>
         <div id="tplList" class="body" style="padding:0"></div>
       </div>
@@ -249,7 +248,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
     <details>
       <summary>솔 야누스</summary>
       <div class="body">
-        <div class="hint">버프창의 솔 야누스 아이콘에 뜨는 <b>남은 시간(노란 숫자)</b>을 읽어서 꺼지기 전에 알려요. 처음에 숫자 모양을 몇 번 가르쳐 줘야 해요.</div>
+        <div class="hint">야누스의 <b>남은 시간(노란 숫자)</b>을 읽어 꺼지기 전에 알려요. 처음엔 숫자 모양을 몇 번 가르쳐 주세요.</div>
         <div class="row"><label>알림 켜기</label><input type="checkbox" data-bind="janus.enabled"></div>
         <div class="row"><span class="lbl">읽을 영역</span><span id="janusRoiState" class="stat">지정 안 함</span><button class="small" id="btnRoiJanus">영역 지정</button></div>
         <div class="hint">야누스 아이콘의 숫자 부분만 작게 감싸 주세요.</div>
@@ -265,7 +264,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
         <div class="row"><label>기록 켜기</label><input type="checkbox" data-bind="exp.enabled"></div>
         <div class="row"><label>읽는 방법</label><select data-bind="exp.mode"><option value="bar">경험치 막대 길이 (학습 필요 없음)</option><option value="text">퍼센트 글자 읽기 (더 정확)</option></select></div>
         <div class="row"><span class="lbl">읽을 영역</span><span id="expRoiState" class="stat">지정 안 함</span><button class="small" id="btnRoiExp">영역 지정</button></div>
-        <div class="hint">막대: 화면 맨 아래 경험치 막대를 왼쪽 끝부터 오른쪽 끝까지 가늘게 감싸요. 글자: "12.345%" 같은 퍼센트 글자만 감싸고 아래에서 한 번 학습시켜요.</div>
+        <div class="hint">막대: 맨 아래 경험치 막대를 끝에서 끝까지 감싸요. 글자: "12.345%" 부분만 감싸고 한 번 학습시켜요.</div>
         <div class="row"><label>검사 간격(초)</label><input type="number" min="2" max="60" step="1" data-bind="exp.everySec"></div>
         <div id="expLearn"></div>
         <table class="counts" id="expTable"></table>
@@ -285,25 +284,25 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
       <summary>알림 방법</summary>
       <div class="body">
         <div class="row"><label>소리 크기</label><input class="grow" type="range" min="0" max="1" step="0.05" data-bind="alerts.volume"><span class="val" data-show="alerts.volume"></span></div>
-        <div class="row"><label>알림 막대를 구석 작은 네모로</label><input type="checkbox" data-bind="alerts.pipMini"><span class="hint">노트북용. 평소엔 작게, 알림 땐 네모 전체가 번쩍 (크롬이 클릭 없이 크기를 못 바꿔서 알림 때 커지게는 못 해요). 끄면 예전 긴 막대 — 바꾼 뒤 막대를 한 번 누르면 맞춰져요</span></div>
-        <div class="row"><label>소리 더 크게</label><input type="checkbox" data-bind="alerts.loud"><span class="hint">효과음을 키우고 찢어지지 않게 눌러서 더 크게 들려요 (윈도우 소리 크기는 따로 올려 주세요)</span></div>
+        <div class="row"><label>알림 막대를 구석 작은 네모로</label><input type="checkbox" data-bind="alerts.pipMini"><span class="hint">노트북용. 끄면 긴 막대 (바꾼 뒤 막대를 한 번 누르세요)</span></div>
+        <div class="row"><label>소리 더 크게</label><input type="checkbox" data-bind="alerts.loud"><span class="hint">효과음을 더 키워요</span></div>
         <div class="row"><label>효과음</label><select data-bind="alerts.soundSet"><option value="mine">예전 알리미 소리 (거탐 띵띵띵-띵 · 룬 띵-동)</option><option value="new">새 소리 (사이렌 · 차임)</option><option value="files">내 소리 파일</option><option value="none">효과음 끄기 (음성만)</option></select></div>
         <div class="row"><span class="lbl">내 소리 파일</span><button class="small" id="btnSoundFileLie">거탐 소리</button><button class="small" id="btnSoundFileRune">룬 소리</button><button class="small danger" id="btnSoundFileClear">지우기</button><input id="soundFileLie" type="file" accept="audio/*" hidden><input id="soundFileRune" type="file" accept="audio/*" hidden></div>
         <div class="row"><span class="lbl"></span><span id="mySoundState" class="stat"></span></div>
-        <div class="row"><label>화면 테두리 깜빡임</label><input type="checkbox" data-bind="alerts.flash"><input type="number" min="1" max="10" step="0.5" data-bind="alerts.flashSec"><span class="hint">초</span><button class="small" id="btnTestFlash">깜빡임 시험</button></div>
-        <div class="row"><span class="lbl"></span><span id="flashState" class="stat">확인 중…</span></div>
-        <div class="row"><label>거탐 화면 파일로 저장</label><input type="checkbox" data-bind="alerts.saveShot"><span id="shotState" class="stat">확인 중…</span></div>
-        <div class="hint">게임 화면 위에 거탐은 빨강·노랑 테두리(가운데는 비워서 문제가 보여요), 룬은 보라·하늘색 화면, 야누스는 주황 테두리로 깜빡여요. 클릭은 그대로 게임으로 가요.</div>
+        <div class="row localOnly"><label>화면 테두리 깜빡임</label><input type="checkbox" data-bind="alerts.flash"><input type="number" min="1" max="10" step="0.5" data-bind="alerts.flashSec"><span class="hint">초</span><button class="small" id="btnTestFlash">깜빡임 시험</button></div>
+        <div class="row localOnly"><span class="lbl"></span><span id="flashState" class="stat">확인 중…</span></div>
+        <div class="row localOnly"><label>거탐 화면 파일로 저장</label><input type="checkbox" data-bind="alerts.saveShot"><span id="shotState" class="stat">확인 중…</span></div>
+        <div class="hint localOnly">거탐 빨강·노랑, 룬 보라·하늘, 야누스 주황으로 깜빡여요.</div>
         <div class="row"><label>음성 안내</label><input type="checkbox" data-bind="alerts.tts"></div>
         <div class="row"><label>윈도우 알림</label><input type="checkbox" data-bind="alerts.notify"><button class="small" id="btnNotifPerm">권한 요청</button><span id="notifState" class="stat"></span></div>
         <div class="row"><label>다른 모니터에 큰 알림 창</label><input type="checkbox" data-bind="alerts.popup.enabled"><select id="popupScreen" class="grow"></select><button class="small" id="btnPopupScreens">화면 목록</button><button class="small" id="btnTestPopup">알림 창 시험</button></div>
-        <div class="hint">책상(메인 컴)용이에요. 거탐·룬이 잡히면 고른 모니터에 가장자리가 번쩍이는 큰 창을 띄우고 가운데에 지금 게임 화면을 보여 줘요 (거탐 빨강·노랑, 룬 보라·하늘). 클릭이나 스페이스로 닫혀요. 처음 한 번 '화면 목록'을 눌러 크롬 창 관리 권한을 허용하고 서브 모니터를 고르세요. <b>노트북 하나로 할 땐 꺼 두세요</b> (게임을 가려요).</div>
+        <div class="hint">책상(메인 컴)용. 처음에 '화면 목록'을 눌러 권한을 허용하고 모니터를 고르세요. <b>노트북 하나로 할 땐 꺼 두세요</b> (게임을 가려요).</div>
         <div class="row"><label>거탐·룬 효과음 횟수</label><input type="number" min="1" max="20" data-bind="alerts.repeat"><span class="hint">번 울려요</span></div>
-        <div class="row"><label>그 밖의 알림 소리 반복(초)</label><input type="number" min="3" max="300" data-bind="alerts.loopSec"><span class="hint">확인을 누를 때까지, 최대 이 시간 동안</span></div>
+        <div class="row"><label>그 밖의 알림 소리 반복(초)</label><input type="number" min="3" max="300" data-bind="alerts.loopSec"><span class="hint">확인을 누를 때까지 최대</span></div>
         <div class="row"><label>재알림 간격(초)</label><input type="number" min="0" max="600" data-bind="alerts.cooldownSec"></div>
         <div class="row"><button id="btnTestSound">소리 시험</button><button id="btnTestAlert">알림 전체 시험</button></div>
-        <div class="row"><button id="btnTestLie">거탐 알림 시험</button><button id="btnTestRune">룬 알림 시험</button><span class="hint">실제 알림과 똑같이 울려요 (소리 반복·음성·테두리)</span></div>
-        <div class="row"><button id="btnTestLieLater">거탐 시험 (10초 뒤)</button><button id="btnTestRuneLater">룬 시험 (10초 뒤)</button><span class="hint">누르고 알리미·디스코드 창을 내려 두고(최소화) 기다려 보세요. 창이 내려가 있어도 소리·알림 막대·큰 알림 창이 오는지 확인해요</span></div>
+        <div class="row"><button id="btnTestLie">거탐 알림 시험</button><button id="btnTestRune">룬 알림 시험</button><span class="hint">실제와 똑같이 울려요</span></div>
+        <div class="row"><button id="btnTestLieLater">거탐 시험 (10초 뒤)</button><button id="btnTestRuneLater">룬 시험 (10초 뒤)</button><span class="hint">창을 최소화해도 알림이 오는지 확인용</span></div>
         <div class="card">
           <h4>휴대폰으로 받기</h4>
           <div class="row"><label>디스코드 웹훅</label><input class="grow" type="password" placeholder="https://discord.com/api/webhooks/…" data-bind="alerts.discord"></div>
@@ -320,7 +319,7 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
             <label><input type="checkbox" data-bind="alerts.phone.system"> 끊김·멈춤</label>
           </div>
           <div class="row"><button id="btnTestPhone">휴대폰 시험 전송</button><span id="phoneState" class="stat"></span></div>
-          <div class="hint">웹훅 주소와 토큰은 이 PC의 브라우저에만 저장돼요. 남에게 보여 주지 마세요.</div>
+          <div class="hint">주소와 토큰은 이 브라우저에만 저장돼요. 남에게 보여 주지 마세요.</div>
         </div>
       </div>
     </details>
@@ -328,15 +327,15 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
     <details>
       <summary>학습 데이터 모으기</summary>
       <div class="body">
-        <div class="hint">우리 전용 인식 모델을 학습시키기 위한 자료예요. 알림 창의 <b>맞아요 / 오알림</b> 버튼과 <b>놓쳤어요</b> 버튼을 누를 때마다 정답이 붙은 화면 조각이 쌓여요. 거탐 화면에는 채팅이나 닉네임이 찍힐 수 있으니 공유 전에 확인해 주세요.</div>
+        <div class="hint">알림의 <b>맞아요 / 오알림</b>을 누르면 학습용 화면이 쌓여요. 채팅·닉네임이 찍힐 수 있으니 공유 전에 확인하세요.</div>
         <div class="row"><label>자동 수집</label><input type="checkbox" data-bind="collect.auto"><input type="number" min="5" max="600" data-bind="collect.everySec"><span class="hint">초마다 미니맵 저장</span></div>
         <table class="counts" id="countTable"></table>
-        <div class="row"><label>처음 보는 화면</label><input type="checkbox" data-bind="collect.odd"><span class="hint">평소 사냥 화면과 크게 다른 그림(창·처음 보는 거탐 등)이 몇 초 그대로면 한 장 저장 (30초에 한 장까지, 켤 때마다 200장까지). 비슷한 화면은 2장까지만 모으고, Claude 가 ZIP 을 보고 정한 아는 화면(인벤토리·경매장·이벤트 등)은 넘어가요. Claude 가 새 거탐 유형이라고 정한 화면은 다음부터 거탐 알림이 울려요</span></div>
-        <div class="row"><label>진실의 방 대비</label><input type="checkbox" data-bind="collect.truth"><span class="hint">최근 2분 화면을 작게 메모리에만 들고 있다가, 진실의 방으로 옮겨지면 그 직전 2분 화면을 '놓친 거탐' 데이터로 남기고 보내요. Claude 가 왜 못 잡았는지 배워요. 평소엔 아무것도 저장·전송하지 않아요</span></div>
+        <div class="row"><label>처음 보는 화면</label><input type="checkbox" data-bind="collect.odd"><span class="hint">평소와 크게 다른 화면이 몇 초 떠 있으면 한 장 저장. 새 거탐으로 등록된 화면은 다음부터 알림이 울려요</span></div>
+        <div class="row"><label>진실의 방 대비</label><input type="checkbox" data-bind="collect.truth"><span class="hint">진실의 방으로 옮겨지면 직전 2분 화면을 저장하고 보내요. 평소엔 저장·전송 안 해요</span></div>
         <div id="knownState" class="stat"></div>
         <div class="card">
           <h4>모으는 곳으로 보내기</h4>
-          <div class="row"><label>보내기</label><input type="checkbox" data-bind="collect.share.enabled"><span class="hint">거탐 알림·처음 보는 화면이 저장될 때 <b>그 창 부분만</b> 잘라서 보내요. 진실의 방으로 옮겨졌을 때와 맨 위 [거탐 수동 등록]을 눌렀을 때만 화면 전체를 작게 보내요. 모인 걸로 Claude 가 새 거탐을 배우면 모두의 알리미가 똑똑해져요</span></div>
+          <div class="row"><label>보내기</label><input type="checkbox" data-bind="collect.share.enabled"><span class="hint">거탐 알림·처음 보는 화면은 <b>그 창 부분만</b>, 진실의 방·[거탐 수동 등록] 때는 화면 전체를 작게 보내요</span></div>
           <div class="row"><label>친구 코드</label><input type="text" data-bind="collect.share.code" placeholder="xxxx-xxxx-xxxx" spellcheck="false" autocomplete="off" style="width:11em"><button class="small" id="btnShareTest">연결 시험</button></div>
           <div class="row"><span class="lbl">상태</span><span id="shareStat" class="stat"></span></div>
         </div>
@@ -354,9 +353,9 @@ footer { padding: 4px 16px 20px; color: #6f6d88; font-size: 12px; }
     </details>
   </aside>
 </main>
-<footer>개인용 비공식 도구예요. 화면을 이 브라우저 안에서만 분석하고, 게임에 입력이나 클릭은 하지 않아요. 거탐은 알림이 오면 직접 풀어야 해요.</footer>
+<footer>개인용 비공식 도구. 화면은 이 브라우저 안에서만 분석하고, 게임에 입력하지 않아요. 거탐은 직접 풀어야 해요.</footer>
 
 <script src="js/glyph-ocr.js"></script>
-<script src="js/app.js?v=20261217001923"></script>
+<script src="js/app.js?v=20261219170703"></script>
 </body>
 </html>
